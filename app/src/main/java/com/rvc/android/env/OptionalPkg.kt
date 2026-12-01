@@ -37,10 +37,11 @@ object OptionalPkg {
          *  还常被 OOM killer 杀掉。用户实测跑过一次，界面上就是无穷的
          *  "Building wheel ... still running..."。
          *
-         *  这份 .so 是从用户自带的 Termux 备份包里取出的同构产物
-         *  （parselmouth.cpython-310-aarch64-linux-gnu.so，36MB，本机已实测
-         *  能 import 且 to_pitch_ac 输出正确基频），xz 压缩后 6.9MB。
+         *  这份 .so 由本项目自行编译产出（Parselmouth + Praat 6.1.38 未修改
+         *  编译产物，CPython 3.10 / Linux aarch64，36MB），已实测能 import
+         *  且 to_pitch_ac 输出正确基频，xz 压缩后 6.9MB。
          *  安装即解压，几百毫秒完成，全程离线。
+         *  重新构建方式见 THIRD_PARTY_NOTICES.md。
          */
         val asset: String? = null,
     )

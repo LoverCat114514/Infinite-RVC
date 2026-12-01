@@ -57,7 +57,7 @@ Infinite RVC 把 [Retrieval-based Voice Conversion](https://github.com/RVC-Proje
 - **参数预设** — 存一套常用组合，下次一键切回；上次用的参数自动记住
 - **作品历史** — 最近 100 次转换记录，可试听、导出到 `/sdcard/RVC/成品`、分享
 - **中断保护** — 转换中断也能拿到已完成部分（标记为"部分完成"）
-- **按需组件** — 选 PM 算法时才需要 `praat-parselmouth`，用到再装，不占常规安装时间
+- **按需组件** — 选 PM 算法时才需要 `praat-parselmouth`。APK 内已预置编译好的 aarch64 扩展模块，点一下解压即用，不需要在手机上编译 C++（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 - **磁盘管理** — 原声副本可一键清空，孤儿成品可扫描清理，实际释放字节数会告诉你
 
 ## 系统要求

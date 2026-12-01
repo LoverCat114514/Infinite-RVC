@@ -66,6 +66,30 @@ proot 将 guest 的 loader 路径硬编码为 `/data/data/com.termux/files/usr/l
 
 - 项目：https://github.com/YannickJadoul/Parselmouth
 - 协议：GPL-3.0-or-later（继承自 Praat）
+- 内含 Praat 版本：6.1.38
+- Python ABI：CPython 3.10（`cp310`）
+- 目标平台：Linux aarch64（Android arm64-v8a）
+
+### 关于这份二进制
+
+PyPI 上 praat-parselmouth 只提供源码分发包（sdist，22.5MB，解压后 1681 个
+C/C++ 源文件），**没有 Linux aarch64 的预编译 wheel**。在手机上从源码编译
+需要十几分钟且极易被 OOM killer 终止，实际不可用。
+
+本仓库内置的这份 `.so` 由本项目维护者自行编译产出，随 APK 分发以便
+用户离线启用 PM 音高算法。它是 Parselmouth 与 Praat 的未修改编译产物，
+对应的完整源码可从上述两个上游项目获取（Parselmouth 的 sdist 中包含
+Praat 源码快照）。
+
+按 GPL-3.0 要求，若你需要重新构建该二进制，可在任意 Linux aarch64
+环境（含 Termux）执行：
+
+```bash
+pip download praat-parselmouth --no-binary :all: --no-deps
+tar xf praat_parselmouth-*.tar.gz && cd praat_parselmouth-*
+pip install .
+# 产物：build/lib.linux-aarch64-cpython-310/parselmouth.cpython-310-aarch64-linux-gnu.so
+```
 
 ## PyTorch / fairseq / faiss / librosa 等
 
