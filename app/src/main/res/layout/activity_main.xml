@@ -60,6 +60,27 @@
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
+                android:id="@+id/btnUpdate"
+                android:layout_width="42dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/update_check"
+                android:src="@drawable/ic_update" />
+            <TextView
+                android:id="@+id/updateDot"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/update_check"
+                android:textColor="#AEB2D3"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
                 android:id="@+id/btnHistory"
                 android:layout_width="42dp"
                 android:layout_height="40dp"

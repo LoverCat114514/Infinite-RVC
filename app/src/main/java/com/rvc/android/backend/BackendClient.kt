@@ -108,6 +108,8 @@ object BackendClient {
                 error = task.optString("error", ""),
                 outputFile = task.optString("output_file", "").ifEmpty { null },
                 downloadUrl = task.optString("download_url", "").ifEmpty { null },
+                errorType = task.optString("error_type", ""),
+                errorTrace = task.optString("error_trace", ""),
             )
         }
     }
@@ -358,6 +360,10 @@ object BackendClient {
         val error: String,
         val outputFile: String?,
         val downloadUrl: String?,
+        /** 异常类型名，如 RuntimeError。用于诊断报告。 */
+        val errorType: String = "",
+        /** 完整 traceback。可能很长，只在导出报告时用。 */
+        val errorTrace: String = "",
     ) {
         val isTerminal: Boolean
             get() = status in setOf("done", "failed", "partial")
@@ -379,4 +385,41 @@ object BackendClient {
         val modelLoaded: Boolean,
         val modelsCount: Int,
     )
+
+    /** 诊断素材。字段全部原样来自 /api/diagnostics，不做加工。 */
+    data class Diagnostics(
+        val env: JSONObject,
+        val modules: JSONObject,
+        val recentError: JSONObject?,
+        val totalTasks: Int,
+        val runningTasks: Int,
+    )
+
+    /**
+     * 拉取诊断素材。
+     *
+     * 后端没起来时返回 null —— 报告里"后端连不上"本身就是关键信息，
+     * 由调用方填进报告，不是错误。
+     */
+    fun fetchDiagnostics(): Diagnostics? {
+        return try {
+            val req = Request.Builder().url("$BASE/api/diagnostics").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                if (!obj.optBoolean("success", false)) return null
+                val tasks = obj.optJSONObject("tasks")
+                Diagnostics(
+                    env = obj.optJSONObject("env") ?: JSONObject(),
+                    modules = obj.optJSONObject("modules") ?: JSONObject(),
+                    recentError = obj.optJSONObject("recent_error"),
+                    totalTasks = tasks?.optInt("total", 0) ?: 0,
+                    runningTasks = tasks?.optInt("running", 0) ?: 0,
+                )
+            }
+        } catch (e: Exception) {
+            RvcLog.w("diagnostics: ${e.message}")
+            null
+        }
+    }
 }

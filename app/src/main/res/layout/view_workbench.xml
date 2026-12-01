@@ -613,6 +613,16 @@
                     <Button android:id="@+id/btnDownload" style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp" android:enabled="false" android:text="@string/result_download" android:textColor="@color/brand" android:textAllCaps="false" />
                 </LinearLayout>
                 <Button android:id="@+id/btnConvertAgain" style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/result_again" android:textColor="@color/brand" android:textAllCaps="false" />
+                <!-- 只在失败/部分完成时出现：成功时用户不需要报错 -->
+                <TextView
+                    android:id="@+id/btnReport"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/report_action"
+                    android:textColor="@color/accent"
+                    android:textAllCaps="false"
+                    android:visibility="gone" />
             </LinearLayout>
         </androidx.cardview.widget.CardView>
     </LinearLayout>

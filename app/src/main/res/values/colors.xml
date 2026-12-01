@@ -17,4 +17,6 @@
     <color name="err">#D95163</color>
     <color name="log_bg">#111526</color>
     <color name="log_text">#C9D2EE</color>
+    <!-- 顶栏上的次要文字（深色背景） -->
+    <color name="text_on_header">#AEB2D3</color>
 </resources>

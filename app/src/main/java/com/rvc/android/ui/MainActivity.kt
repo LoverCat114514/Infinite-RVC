@@ -18,6 +18,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.rvc.android.R
 import com.rvc.android.backend.BackendClient
+import com.rvc.android.backend.DiagnosticReport
+import com.rvc.android.backend.UpdateChecker
 import com.rvc.android.env.EnvManager
 import com.rvc.android.env.EnvPaths
 import com.rvc.android.env.EnvSettings
@@ -132,6 +134,17 @@ class MainActivity : AppCompatActivity() {
     private var serverPoll: Runnable? = null
     private var taskPoll: Runnable? = null
 
+    // 诊断报告
+    private lateinit var btnReport: TextView
+    /** 最后一次失败的任务，导出报告时带上。成功时清空。 */
+    private var lastFailedTask: BackendClient.TaskStatus? = null
+
+    // 更新
+    private lateinit var updateDot: TextView
+    /** 启动时静默检查发现的新版本，点图标时直接展示，不用再查一次。 */
+    @Volatile private var pendingUpdate: UpdateChecker.Release? = null
+    private var updateCheckRunning = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -145,6 +158,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         statusPill = findViewById(R.id.statusPill)
+        updateDot = findViewById(R.id.updateDot)
 
         installRoot = findViewById(R.id.installPanel)
         workbenchRoot = findViewById(R.id.workbenchPanel)
@@ -189,6 +203,7 @@ class MainActivity : AppCompatActivity() {
         resultElapsed = findViewById(R.id.resultElapsed)
         btnResultPlay = findViewById(R.id.btnResultPlay)
         btnDownload = findViewById(R.id.btnDownload)
+        btnReport = findViewById(R.id.btnReport)
 
         modelAdapter = ArrayAdapter(this, R.layout.item_spinner_selected, models).apply {
             setDropDownViewResource(R.layout.item_spinner_dropdown)
@@ -231,6 +246,8 @@ class MainActivity : AppCompatActivity() {
         btnResultPlay.setOnClickListener { toggleResultPreview() }
         btnDownload.setOnClickListener { saveResult() }
         findViewById<View>(R.id.btnConvertAgain).setOnClickListener { resetForAnotherRun() }
+        btnReport.setOnClickListener { showDiagnosticReport() }
+        findViewById<View>(R.id.btnUpdate).setOnClickListener { onUpdateClicked() }
 
         modelSpinner.setOnItemSelectedListener(
             object : android.widget.AdapterView.OnItemSelectedListener {
@@ -302,6 +319,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             showInstall()
         }
+        checkUpdateSilently()
     }
 
     private fun showInstall() {
@@ -652,6 +670,7 @@ class MainActivity : AppCompatActivity() {
         btnResultPlay.isEnabled = false
         btnDownload.isEnabled = false
         resultFile = null
+        showReportEntry(null)
         convertStartedAt = System.currentTimeMillis()
 
         val method = resources.getStringArray(R.array.f0_method_values)
@@ -683,6 +702,23 @@ class MainActivity : AppCompatActivity() {
                     btnConvert.setText(R.string.convert_start)
                     convertMessage.text = "提交失败：${e.message}"
                     resultStatus.text = "失败"
+                    // 提交阶段就失败，后端还没有 task_id —— 造一个本地状态，
+                    // 让「导出诊断报告」按钮照常出现，栈信息放 errorTrace 里
+                    showReportEntry(
+                        BackendClient.TaskStatus(
+                            id = "",
+                            status = "failed",
+                            stage = "submit",
+                            progress = 0,
+                            message = "提交失败",
+                            error = e.message ?: e.javaClass.simpleName,
+                            outputFile = null,
+                            downloadUrl = null,
+                            errorType = e.javaClass.simpleName,
+                            errorTrace = e.stackTraceToString(),
+                        )
+                    )
+                    stopTaskPoll()
                 }
             }
         }.start()
@@ -720,6 +756,7 @@ class MainActivity : AppCompatActivity() {
                                 settleProgress(if (st.progress > 0) st.progress else 90)
                                 resultStatus.text = "部分完成"
                                 convertMessage.text = st.message.ifEmpty { "转换中断，已保留已完成部分" }
+                                showReportEntry(st)
                                 finishTask(st, "部分完成")
                             }
 
@@ -727,6 +764,7 @@ class MainActivity : AppCompatActivity() {
                                 settleProgress(0)
                                 resultStatus.text = "失败"
                                 convertMessage.text = st.error.ifEmpty { "转换失败" }
+                                showReportEntry(st)
                                 resetConvertButton()
                                 stopTaskPoll()
                             }
@@ -854,6 +892,7 @@ class MainActivity : AppCompatActivity() {
         btnDownload.isEnabled = false
         resultFile = null
         currentTaskId = null
+        showReportEntry(null)
         resetConvertButton()
     }
 
@@ -1382,6 +1421,389 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }
         }.start()
+    }
+
+    // ==================== 诊断报告 ====================
+
+    /**
+     * 失败后显示「导出诊断报告」入口。
+     *
+     * 只在 failed / partial 时出现 —— 成功时用户没有反馈需求，
+     * 多一个按钮只会增加噪音。
+     */
+    private fun showReportEntry(st: BackendClient.TaskStatus?) {
+        lastFailedTask = st
+        btnReport.visibility = if (st == null) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * 生成并展示诊断报告。
+     *
+     * 收集放在后台线程（要读文件、要打后端接口），弹窗回主线程。
+     * 报告生成期间先显示一个不可取消的进度弹窗，避免用户以为没反应。
+     */
+    private fun showDiagnosticReport() {
+        val progress = android.app.AlertDialog.Builder(this)
+            .setMessage(R.string.report_generating)
+            .setCancelable(false)
+            .create()
+        progress.show()
+
+        Thread {
+            val task = lastFailedTask
+            val text = try {
+                DiagnosticReport.build(this, task)
+            } catch (e: Exception) {
+                RvcLog.e("ui: build diagnostic failed", e)
+                null
+            }
+            ui.post {
+                progress.dismiss()
+                if (text == null) {
+                    toast(getString(R.string.report_failed, "收集信息出错"))
+                    return@post
+                }
+                showReportDialog(text)
+            }
+        }.start()
+    }
+
+    /** 报告预览弹窗：可加备注、复制、分享、存文件。 */
+    private fun showReportDialog(initial: String) {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, 0)
+        }
+
+        // 变量名不能叫 hint —— 会遮蔽下面 EditText 的 hint 属性
+        val hintView = TextView(this).apply {
+            text = getString(R.string.report_hint)
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(context, R.color.text_muted))
+        }
+        container.addView(hintView)
+
+        val noteLabel = TextView(this).apply {
+            text = getString(R.string.report_note_label)
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setPadding(0, pad, 0, 0)
+        }
+        container.addView(noteLabel)
+
+        val note = android.widget.EditText(this).apply {
+            hint = getString(R.string.report_note_hint)
+            textSize = 13f
+            minLines = 2
+            maxLines = 4
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        container.addView(note)
+
+        val preview = TextView(this).apply {
+            text = initial
+            textSize = 10f
+            setTextColor(ContextCompat.getColor(context, R.color.log_text))
+            setBackgroundColor(ContextCompat.getColor(context, R.color.log_bg))
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(pad / 2, pad / 2, pad / 2, pad / 2)
+            // 不要 maxLines + ScrollingMovementMethod：那会让外层 ScrollView
+            // 和 TextView 抢滚动手势。固定高度 + 自己一个 ScrollView 更省事。
+            setTextIsSelectable(true)
+        }
+        val previewWrap = android.widget.ScrollView(this).apply {
+            addView(preview)
+            isVerticalScrollBarEnabled = true
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                (200 * resources.displayMetrics.density).toInt()
+            ).apply { topMargin = pad }
+        }
+        container.addView(previewWrap)
+
+        // 备注边写边进预览：不然用户写完不知道那句话会插到哪
+        note.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                preview.text = withNote(initial, s?.toString().orEmpty())
+            }
+        })
+
+        // 容器本身就是定高的（提示 + 备注框 + 200dp 预览），不再套一层
+        // ScrollView —— 嵌套滚动会让预览区的手势被外层吃掉。
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.report_title)
+            .setView(container)
+            .setPositiveButton(R.string.report_copy, null)
+            .setNeutralButton(R.string.report_share, null)
+            .setNegativeButton(R.string.report_close, null)
+            .create()
+
+        dialog.setOnShowListener {
+            // 复制 / 分享都要带上用户临时写的备注，所以在点击时才拼最终文本
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val full = withNote(initial, note.text.toString())
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("RVC 诊断报告", full))
+                toast(getString(R.string.report_copied))
+            }
+            dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val full = withNote(initial, note.text.toString())
+                val f = DiagnosticReport.write(this, full)
+                if (f == null) {
+                    toast(getString(R.string.report_failed, "写入失败"))
+                    return@setOnClickListener
+                }
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    this, "$packageName.fileprovider", f
+                )
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Infinite RVC 诊断报告")
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, getString(R.string.report_share)))
+            }
+        }
+        dialog.show()
+    }
+
+    /** 把用户备注插到报告末尾（在结束线之前）。 */
+    private fun withNote(base: String, note: String): String {
+        if (note.isBlank()) return base
+        val marker = "[用户描述]"
+        return if (base.contains(marker)) {
+            // 已经有位置就替换掉空段
+            base.replace("$marker\n(未填写)", "$marker\n${note.trim()}")
+        } else {
+            base.replaceFirst(
+                "\n报告结束",
+                "\n[用户描述]\n${note.trim()}\n\n报告结束"
+            )
+        }
+    }
+
+    // ==================== 检查更新 ====================
+
+    /**
+     * 启动时静默检查。
+     *
+     * 有新版只在顶栏图标下方点一个小圆点提示，不弹窗 —— 用户打开 App
+     * 是要转换音频的，被更新弹窗拦在门外很烦。用户主动点图标才展示详情。
+     */
+    private fun checkUpdateSilently() {
+        if (updateCheckRunning) return
+        updateCheckRunning = true
+        Thread {
+            val result = try {
+                UpdateChecker.check(this)
+            } catch (e: Exception) {
+                RvcLog.w("ui: update check failed: ${e.message}")
+                null
+            }
+            ui.post {
+                updateCheckRunning = false
+                when (result) {
+                    is UpdateChecker.Result.Available -> {
+                        pendingUpdate = result.release
+                        updateDot.text = getString(R.string.update_available_short)
+                        updateDot.setTextColor(ContextCompat.getColor(this, R.color.accent))
+                    }
+                    is UpdateChecker.Result.UpToDate -> {
+                        pendingUpdate = null
+                        updateDot.text = getString(R.string.update_check)
+                        updateDot.setTextColor(ContextCompat.getColor(this, R.color.text_on_header))
+                    }
+                    else -> {
+                        pendingUpdate = null
+                        updateDot.text = getString(R.string.update_check)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** 点顶栏更新图标。 */
+    private fun onUpdateClicked() {
+        val known = pendingUpdate
+        if (known != null) {
+            showUpdateDialog(known)
+            return
+        }
+        updateDot.text = getString(R.string.update_checking)
+        Thread {
+            val result = try {
+                UpdateChecker.check(this)
+            } catch (e: Exception) {
+                UpdateChecker.Result.Failed(e.message ?: "未知错误")
+            }
+            ui.post {
+                when (result) {
+                    is UpdateChecker.Result.Available -> {
+                        pendingUpdate = result.release
+                        showUpdateDialog(result.release)
+                    }
+                    is UpdateChecker.Result.UpToDate -> {
+                        updateDot.text = getString(R.string.update_check)
+                        toast(getString(R.string.update_uptodate, result.current))
+                    }
+                    is UpdateChecker.Result.Failed -> {
+                        updateDot.text = getString(R.string.update_check)
+                        toast(getString(R.string.update_failed, result.reason))
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /**
+     * 更新详情弹窗。
+     *
+     * 说明文字可能上千字（Release notes 会写完整更新内容），AlertDialog 的
+     * setMessage 不会滚动，长文本会把弹窗撑到屏幕外、按钮被挤掉。所以自己
+     * 搭一个带 ScrollView 的视图，正文限高可滚动，按钮始终可见。
+     */
+    private fun showUpdateDialog(release: UpdateChecker.Release) {
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+
+        val head = TextView(this).apply {
+            text = buildString {
+                append(getString(R.string.update_current, UpdateChecker.currentVersionName(this@MainActivity)))
+                if (release.mandatory) {
+                    append("\n")
+                    append(getString(R.string.update_mandatory))
+                }
+            }
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+            setPadding(pad, pad, pad, (8 * density).toInt())
+        }
+
+        val body = TextView(this).apply {
+            text = release.notes.ifBlank { getString(R.string.update_notes_title) }
+            textSize = 13.5f
+            setLineSpacing(0f, 1.25f)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            setPadding(pad, 0, pad, pad)
+        }
+
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(body)
+            // 限高：小屏上也不至于把按钮挤出去
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                (320 * density).toInt()
+            )
+        }
+
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(head)
+            addView(scroll)
+        }
+
+        android.app.AlertDialog.Builder(this)
+            .setTitle(getString(R.string.update_available_title, release.versionName))
+            .setView(container)
+            .setPositiveButton(R.string.update_download) { _, _ -> startDownloadUpdate(release) }
+            .setNegativeButton(R.string.update_later, null)
+            .show()
+    }
+
+    /** 下载 APK 并拉起系统安装界面。 */
+    private fun startDownloadUpdate(release: UpdateChecker.Release) {
+        val dlg = android.app.AlertDialog.Builder(this)
+            .setTitle(getString(R.string.update_downloading, release.versionName))
+            .setMessage("0%")
+            .setCancelable(false)
+            .setNegativeButton(R.string.action_cancel, null)
+            .create()
+        dlg.show()
+
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        dlg.setOnDismissListener { cancelled.set(true) }
+
+        Thread {
+            val file = try {
+                UpdateChecker.download(
+                    this, release,
+                    progress = { done, total ->
+                        if (total > 0) {
+                            val pct = (done * 100 / total).toInt()
+                            ui.post { dlg.setMessage("$pct%  (${humanSize(done)} / ${humanSize(total)})") }
+                        } else {
+                            ui.post { dlg.setMessage(humanSize(done)) }
+                        }
+                    },
+                    cancelled = { cancelled.get() },
+                )
+            } catch (e: Exception) {
+                RvcLog.e("ui: update download failed", e)
+                null
+            }
+            ui.post {
+                dlg.dismiss()
+                if (file == null) {
+                    if (!cancelled.get()) toast(getString(R.string.update_download_failed))
+                    return@post
+                }
+                installApk(file)
+            }
+        }.start()
+    }
+
+    /**
+     * 拉起系统安装界面。
+     *
+     * Android 8.0 起装 APK 需要「安装未知应用」授权。没授权时 startActivity
+     * 会直接失败（部分机型抛 ActivityNotFoundException，部分静默不弹），
+     * 用户只看到「安装失败」完全不知道下一步做什么 —— 所以先自己查一遍，
+     * 没权限就引导去系统设置页，回来再点一次即可。
+     */
+    private fun installApk(file: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.update_install_permission_title)
+                .setMessage(R.string.update_install_permission_body)
+                .setPositiveButton(R.string.update_install_permission_go) { _, _ ->
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (e: Exception) {
+                        RvcLog.w("ui: open install permission settings failed: ${e.message}")
+                        toast(getString(R.string.update_install_permission_manual))
+                    }
+                }
+                .setNegativeButton(R.string.action_cancel, null)
+                .show()
+            return
+        }
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            toast(getString(R.string.update_install_hint))
+            startActivity(intent)
+        } catch (e: Exception) {
+            RvcLog.e("ui: install apk failed", e)
+            toast(getString(R.string.update_download_failed))
+        }
     }
 
     // ==================== 工具 ====================

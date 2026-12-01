@@ -1,0 +1,9 @@
+{
+  "versionName": "0.0.5",
+  "versionCode": 5,
+  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.5/Infinite-RVC-v0.0.5.apk",
+  "sha256": "c708c268f37b5338b83b777e95b93dd2b1fcdd69ef6bbf00e10530e550100185",
+  "size": 9193256,
+  "mandatory": false,
+  "notes": "新增诊断报告导出与检查更新"
+}

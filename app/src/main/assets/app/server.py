@@ -169,6 +169,10 @@ def create_task(**fields):
         'progress': 0,         # 0~100
         'message': '',
         'error': '',
+        # 出错时的完整 traceback 与异常类型，供「导出诊断报告」带出去。
+        # error 只放一句给人看的话，error_trace 才是给开发者看的。
+        'error_trace': '',
+        'error_type': '',
         'output_file': None,
         'download_url': None,
         'created_at': datetime.now().isoformat(timespec='seconds'),
@@ -195,6 +199,38 @@ def get_task(task_id):
             return None
         # 返回副本，避免竞态
         return dict(task)
+
+
+def _brief_error(exc):
+    """把异常压成一句人话，放进 task['error'] 给界面直接显示。
+
+    完整栈帧走 _record_error，两者分工不同：这条是给用户看的，
+    那条是给开发者看的。用户看到 "KeyError: 'weight'" 只会更困惑。
+    """
+    name = type(exc).__name__
+    msg = str(exc).strip()
+    # 常见异常翻译成人话，剩下的原样带上类型名，至少能搜
+    table = {
+        'OutOfMemoryError': '内存不足，请换短一点的音频或关闭其它应用后重试',
+        'MemoryError': '内存不足，请换短一点的音频或关闭其它应用后重试',
+        'FileNotFoundError': '文件缺失：%s',
+        'PermissionError': '没有权限访问：%s',
+        'KeyError': '模型文件不兼容（缺少字段 %s），请确认是 RVC 的 .pth 模型',
+        'RuntimeError': '%s',
+        'ValueError': '%s',
+        'OSError': '%s',
+    }
+    if name in table:
+        try:
+            return table[name] % msg if '%s' in table[name] else table[name]
+        except TypeError:
+            return f'{name}: {msg}'
+    return f'{name}: {msg}' if msg else name
+
+
+def _record_error(task_id, exc, tb):
+    """把异常类型与完整 traceback 记到任务上（不覆盖 error 的人话）。"""
+    update_task(task_id, error_type=type(exc).__name__, error_trace=tb or '')
 
 
 # 历史记录仅保存元数据，删除时连同真实输入/输出音频一起删除。
@@ -288,6 +324,11 @@ def record_task_history(task):
         'params': task.get('params') or {},
         'status': task.get('status'),
         'size': os.path.getsize(path) if exists else 0,
+        # 失败任务也进历史，错误信息要一起留下 —— 用户回头翻记录时
+        # 才知道当初为什么没出来音频，而不是只看到一条空记录。
+        'error': task.get('error') or '',
+        'error_type': task.get('error_type') or '',
+        'error_trace': task.get('error_trace') or '',
     }
     items = read_history()
     items = [old for old in items if old.get('id') != item['id']]
@@ -815,6 +856,11 @@ def _convert_worker(task_id, input_path, model_path, index_path, output_path,
     except Exception as e:
         logger.error(f"转换任务异常: task_id={task_id}, {str(e)}")
         traceback.print_exc()
+        # 完整 traceback 存进任务，界面上「导出报告」能原样带出去。
+        # 只给 str(e) 往往是一句 "CUDA out of memory" 或 KeyError 的裸键名，
+        # 没有栈帧根本判断不出是哪一步炸的。
+        tb = traceback.format_exc()
+        _record_error(task_id, e, tb)
         partial = recover_parts_for_task(task_id)
         if partial:
             update_task(
@@ -823,7 +869,7 @@ def _convert_worker(task_id, input_path, model_path, index_path, output_path,
                 stage=STAGE_PARTIAL,
                 progress=90,
                 message='转换异常，已保留已完成的部分音频',
-                error=str(e),
+                error=_brief_error(e),
                 output_file=partial,
                 output_path=os.path.join(app.config['OUTPUT_FOLDER'], partial),
                 download_url=f'/api/download/{partial}',
@@ -834,7 +880,7 @@ def _convert_worker(task_id, input_path, model_path, index_path, output_path,
                 task_id,
                 status='failed',
                 stage=STAGE_FAILED,
-                error=str(e),
+                error=_brief_error(e),
                 finished_at=datetime.now().isoformat(timespec='seconds'),
             )
     finally:
@@ -1152,6 +1198,83 @@ def get_status():
                            if t.get('status') in ('pending', 'running') and t.get('input_path')],
         'running_outputs': [os.path.basename(t['output_path']) for t in TASKS.values()
                             if t.get('status') in ('pending', 'running') and t.get('output_path')],
+    })
+
+
+@app.route('/api/diagnostics', methods=['GET'])
+def diagnostics():
+    """给界面拼「诊断报告」用的原始素材。
+
+    只返回结构化数据，拼接成文本由 App 侧做 —— 报告要带上 Android 版本、
+    设备型号、安装阶段这些 App 才知道的东西，后端拼不进去。
+    """
+    # 最近一次失败任务，报告里最需要的就是它
+    recent_error = None
+    with TASKS_LOCK:
+        failed = [t for t in TASKS.values() if t.get('status') in ('failed', 'partial')]
+    if failed:
+        latest = max(failed, key=lambda t: t.get('created_at') or '')
+        recent_error = {
+            'task_id': latest.get('id'),
+            'status': latest.get('status'),
+            'error': latest.get('error'),
+            'error_type': latest.get('error_type'),
+            'error_trace': latest.get('error_trace'),
+            'params': latest.get('params'),
+            'created_at': latest.get('created_at'),
+        }
+    elif os.path.isfile(HISTORY_FILE):
+        # 内存里没有了（重启过），退到历史里找
+        for item in read_history():
+            if item.get('status') in ('failed', 'partial') and item.get('error_trace'):
+                recent_error = {
+                    'task_id': item.get('id'),
+                    'status': item.get('status'),
+                    'error': item.get('error'),
+                    'error_type': item.get('error_type'),
+                    'error_trace': item.get('error_trace'),
+                    'params': item.get('params'),
+                    'created_at': item.get('created_at'),
+                }
+                break
+
+    env = {
+        'python': sys.version.split()[0],
+        'models': str(inference.models_dir),
+        'device': str(inference.device),
+        'model_loaded': inference.net_g is not None,
+        'hubert_loaded': inference.hubert_model is not None,
+        'onnx': bool(getattr(inference, 'use_onnx', False)),
+        'models_count': len(inference.list_models()),
+        'f0_methods': ['harvest', 'pm', 'crepe', 'rmvpe'],
+        'threads': os.environ.get('OMP_NUM_THREADS', ''),
+    }
+
+    # 依赖是否齐全：缺哪个模块是最常见的失败原因
+    modules = {}
+    for name in ('torch', 'torchaudio', 'numpy', 'scipy', 'librosa', 'soundfile',
+                 'fairseq', 'faiss', 'pyworld', 'torchcrepe', 'onnxruntime', 'flask'):
+        try:
+            mod = __import__(name)
+            modules[name] = getattr(mod, '__version__', 'ok')
+        except Exception as exc:
+            modules[name] = f'MISSING: {type(exc).__name__}'
+    try:
+        import parselmouth
+        modules['parselmouth'] = getattr(parselmouth, '__version__', 'ok')
+    except Exception:
+        modules['parselmouth'] = 'not installed'
+
+    return jsonify({
+        'success': True,
+        'env': env,
+        'modules': modules,
+        'recent_error': recent_error,
+        'tasks': {
+            'total': len(TASKS),
+            'running': len([t for t in TASKS.values()
+                            if t.get('status') in ('pending', 'running')]),
+        },
     })
 
 

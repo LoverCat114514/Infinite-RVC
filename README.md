@@ -61,6 +61,8 @@ Infinite RVC 把 [Retrieval-based Voice Conversion](https://github.com/RVC-Proje
   - **PM** 需要 `praat-parselmouth`。APK 内已预置编译好的 aarch64 扩展模块，点一下解压即用，几秒完成、全程离线，不需要在手机上编译 C++（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
   - **RMVPE** 需要 `rmvpe.pt` 权重（约 173MB），点一下联网下载，支持断点续传，中断后再点会从断点继续
 - **磁盘管理** — 原声副本可一键清空，孤儿成品可扫描清理，实际释放字节数会告诉你
+- **诊断报告** — 转换失败时结果卡多出一个「导出诊断报告」，一键打包设备信息、后端环境、依赖版本、异常栈、安装/服务日志末 200 行，可直接分享给开发者。报告只在本地生成，不上传任何服务器
+- **检查更新** — 顶栏右上角图标，启动时静默检查，有新版在图标下方点一个小圆点。可直接在应用内下载并拉起系统安装器；GitHub 连不通自动走镜像
 
 ## 系统要求
 
@@ -152,6 +154,8 @@ Infinite-RVC/
 | pip 推理依赖 | ~1.2GB | 阿里云 → 清华 → 华为云 → 腾讯云 → pypi.org |
 | hubert_base.pt | 181MB | hf-mirror.com → Gitee 镜像 → hf-mirror.net → huggingface.co |
 | rmvpe.pt（可选） | 173MB | hf-mirror.com → Gitee 镜像 → hf-mirror.net → huggingface.co |
+| 版本清单（检查更新） | ~8KB | api.github.com → gh-proxy.com → jsDelivr → raw → ghfast |
+| 更新 APK | ~9MB | github.com → ghproxy.net → ghfast.top → gh-proxy.com |
 
 几点说明：
 
@@ -170,6 +174,8 @@ Infinite-RVC/
 - **RMVPE 需首次下载**。模型权重约 173MB，不随 APK 分发（会让安装包从 9MB 涨到 180MB，而多数人用 Harvest 就够）。首次选 RMVPE 时按提示下载，支持断点续传与国内镜像，之后离线可用。
 - **首次部署依赖网络**。国内镜像站不提供 Ubuntu cloud-images，rootfs 走 `ubuntu-base` 的官方源与清华、阿里、南大、北外镜像。全部下载源见[上一节](#下载源与网络要求)，大陆网络无需梯子。
 - **长音频需要耐心**。手机 CPU 上 1 分钟音频大约需要 3–8 分钟，取决于设备和参数。
+- **应用内更新需要「安装未知应用」授权**。Android 8.0 起这是系统硬性要求，首次更新时会引导去设置页开启一次，之后不再询问。
+- **检查更新依赖 GitHub**。版本清单优先走 `api.github.com`，失败后依次走 `gh-proxy.com` 反代与仓库内的 `version.json`（jsDelivr / raw / ghfast）。全部不可达时只提示「检查失败」，不影响已有功能。
 
 ## 许可
 

@@ -283,7 +283,9 @@ class RVCInference:
         except Exception as e:
             logger.error(f"转换失败: {str(e)}")
             logger.error(traceback.format_exc())
-            return False
+            # 把异常本身抛给调用方，别只写日志再 return False ——
+            # 那样上层只能看到「转换失败」四个字，用户想反馈也没东西可贴。
+            raise
     
     def list_models(self):
         """列出所有可用模型"""
