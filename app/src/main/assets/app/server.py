@@ -577,7 +577,7 @@ def convert_audio():
             return jsonify({'success': False, 'error': '无效的变调参数'}), 400
 
         f0_method = request.form.get('method', 'harvest')
-        if f0_method not in ['harvest', 'pm', 'crepe']:
+        if f0_method not in ['harvest', 'pm', 'crepe', 'rmvpe']:
             return jsonify({'success': False, 'error': '无效的音高提取方法'}), 400
 
         try:

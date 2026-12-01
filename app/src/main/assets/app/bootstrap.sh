@@ -600,6 +600,52 @@ else
     log "[bootstrap] 警告: hubert_base.pt 下载失败，App 可在设置中手动补下载"
 fi
 
+# rmvpe.pt 是 RMVPE 音高提取的权重（约 173MB）。
+# 与 hubert 的区别：hubert 是推理必需的，缺了整个后端都不能用；
+# rmvpe 只在用户选「RMVPE」方法时才需要，缺了其余三种方法照常工作。
+# 所以这里下载失败只警告，不影响安装成功。
+log "[bootstrap] 下载 rmvpe.pt（约 173MB）..."
+RMVPE_DIR=/root/rvc-app/assets/rmvpe
+mkdir -p "$RMVPE_DIR"
+RMVPE_DST="$RMVPE_DIR/rmvpe.pt"
+is_complete_rmvpe() {
+    [ -f "$1" ] || return 1
+    local sz
+    sz=$(stat -c%s "$1" 2>/dev/null || echo 0)
+    # 官方 rmvpe.pt 为 181184272 字节；放宽到 170MB 容忍镜像的微小差异。
+    [ "$sz" -gt 170000000 ]
+}
+if is_complete_rmvpe "$RMVPE_DST"; then
+    mark_done rmvpe
+    log "rmvpe.pt 已存在（$(du -h "$RMVPE_DST" | cut -f1)），跳过"
+else
+    for url in \
+        "https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt" \
+        "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt"; do
+        log "  尝试: $url"
+        # -C - 让 curl 从 .part 的现有长度续传。173MB 在手机网络上一次下完的概率
+        # 不高，没有续传等于每次失败都从头再来。
+        # 失败时不删 .part：进度留着，换源或下次进来都能接着下。
+        if run_stream /tmp/rmvpe.log 1800 "rmvpe 下载" \
+                curl -fL -C - --connect-timeout 20 --retry 2 --retry-delay 2 \
+                    -o "$RMVPE_DST.part" "$url"; then
+            if is_complete_rmvpe "$RMVPE_DST.part"; then
+                mv -f "$RMVPE_DST.part" "$RMVPE_DST"
+                break
+            fi
+        fi
+        # 只清掉 0 字节的空壳，有进度的 .part 留着给下一个源续传。
+        if [ -f "$RMVPE_DST.part" ] && [ "$(stat -c%s "$RMVPE_DST.part" 2>/dev/null || echo 0)" -eq 0 ]; then
+            rm -f "$RMVPE_DST.part"
+        fi
+    done
+fi
+if is_complete_rmvpe "$RMVPE_DST"; then
+    log "rmvpe.pt 下载完成"
+else
+    log "[bootstrap] 警告: rmvpe.pt 下载失败，RMVPE 方法暂不可用（其余三种方法不受影响）"
+fi
+
 log "[bootstrap] 创建工作目录..."
 mkdir -p /root/rvc-app/models /root/rvc-app/uploads /root/rvc-app/outputs
 

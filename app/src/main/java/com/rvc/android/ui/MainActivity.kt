@@ -109,11 +109,15 @@ class MainActivity : AppCompatActivity() {
     private var paramsLoaded = false
     private val paramSaver = Runnable { persistParams() }
 
-    // 可选组件（praat-parselmouth）
+    // 可选组件（praat-parselmouth / RMVPE 音高模型）
     private lateinit var pmHintBox: View
     private lateinit var pmHintText: TextView
+    private lateinit var pmHintButton: TextView
     private val pmCheckExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    @Volatile private var pmInstalled = false
+    /** 当前方法对应的可选组件；不需要时是 null。 */
+    @Volatile private var optionalPkg: OptionalPkg.Pkg? = null
+    /** 上一个已确认安装完成的组件 id，避免每次切方法都起一次 proot 探测。 */
+    @Volatile private var optionalInstalledId: String? = null
     private var pmCheckGeneration = 0
 
     // 状态
@@ -168,6 +172,7 @@ class MainActivity : AppCompatActivity() {
         methodSpinner = findViewById(R.id.methodSpinner)
         pmHintBox = findViewById(R.id.pmHintBox)
         pmHintText = findViewById(R.id.pmHintText)
+        pmHintButton = findViewById(R.id.btnInstallPm)
         dependencyBanner = findViewById(R.id.dependencyBanner)
         dependencyText = findViewById(R.id.dependencyText)
         noticeHeader = findViewById(R.id.noticeHeader)
@@ -205,7 +210,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnSelectAudio).setOnClickListener { pickAudio() }
         findViewById<View>(R.id.btnAudioRemove).setOnClickListener { clearAudio() }
         btnAudioPlay.setOnClickListener { toggleAudioPreview() }
-        findViewById<View>(R.id.btnInstallPm).setOnClickListener { startInstallPm() }
+        pmHintButton.setOnClickListener { startInstallOptional() }
         findViewById<View>(R.id.btnFixDependency).setOnClickListener { fixDependencies() }
         findViewById<View>(R.id.btnDeleteModel).setOnClickListener { confirmDeleteModel() }
         findViewById<View>(R.id.btnUploadIndex).setOnClickListener { pickIndex() }
@@ -254,7 +259,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onItemSelected(
                     parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long,
                 ) {
-                    refreshPmHint()
+                    refreshOptionalHint()
                     schedulePersist()
                 }
 
@@ -945,60 +950,91 @@ class MainActivity : AppCompatActivity() {
             .getOrElse(methodSpinner.selectedItemPosition) { "harvest" }
 
     /**
-     * 只在选中 pm 时检查 praat-parselmouth 装没装，并决定是否露出提示条。
+     * 检查当前音高方法需要的可选组件装没装，决定是否露出提示条。
      *
-     * 为什么不在启动时就查：parselmouth 是可选项，多数人用 harvest/crepe 就够。
-     * 每次进界面都起一次 proot 去 import 是白花几百毫秒，所以按需查。
+     * harvest / crepe 的依赖是必需的，已随环境装好，走不到这里。
+     * pm 需要 praat-parselmouth（内置模块，解压即可），rmvpe 需要模型权重（要下载）。
+     *
+     * 为什么不启动时就查：两个组件都是可选项，多数人用 harvest 就够。
+     * 每次进界面都起一次 proot 去 import / 扫文件是白花几百毫秒，所以按需查。
      */
-    private fun refreshPmHint() {
-        if (currentMethod() != "pm") {
+    private fun refreshOptionalHint() {
+        val pkg = OptionalPkg.requiredBy(currentMethod())
+        optionalPkg = pkg
+        if (pkg == null) {
             pmHintBox.visibility = View.GONE
             return
         }
-        if (pmInstalled) {
+        if (optionalInstalledId == pkg.id) {
             pmHintBox.visibility = View.GONE
             return
         }
+
+        // 先按「未装」露出提示条，探测结果回来再纠正 —— 提示条晚出现比闪一下更好。
         pmHintBox.visibility = View.VISIBLE
-        pmHintText.setText(
-            if (OptionalPkg.isAnyRunning()) R.string.pm_installing else R.string.pm_hint
-        )
+        applyOptionalHintText(pkg, installed = false)
 
         // proot 内 import 一次要几百毫秒，不能放主线程。用代次号丢弃过期结果：
         // 用户快速来回切方法时，早先那次探测的结果可能晚到。
         val generation = ++pmCheckGeneration
         pmCheckExecutor.execute {
             val installed = try {
-                OptionalPkg.isInstalled(this, OptionalPkg.PARSELMOUTH)
+                OptionalPkg.isInstalled(this, pkg)
             } catch (e: Exception) {
-                RvcLog.e("pm: check installed failed", e)
+                RvcLog.e("optional: check ${pkg.id} failed", e)
                 false
             }
             runOnUiThread {
                 if (generation != pmCheckGeneration) return@runOnUiThread
-                pmInstalled = installed
-                if (installed || currentMethod() != "pm") {
+                if (installed) optionalInstalledId = pkg.id
+                if (installed || optionalPkg?.id != pkg.id) {
                     pmHintBox.visibility = View.GONE
                 } else {
                     pmHintBox.visibility = View.VISIBLE
-                    pmHintText.setText(
-                        if (OptionalPkg.isAnyRunning()) R.string.pm_installing else R.string.pm_hint
-                    )
+                    applyOptionalHintText(pkg, installed = false)
                 }
             }
         }
     }
 
     /**
-     * 按需安装 praat-parselmouth，并用一个对话框展示安装日志。
+     * 按组件类型填提示条文案与按钮。
      *
-     * 为什么不放进主安装流程：这个包没有 aarch64 预编译 wheel，装一次要编译
-     * 十几分钟。把它塞进首启安装，等于让所有用户（包括永远用 harvest 的人）
-     * 都替它付代价 —— 之前正是它把安装卡在第 9/14 步。
+     * 两种组件的代价差一个数量级（几秒解压 vs 173MB 下载），文案必须分开说，
+     * 否则用户会以为点了按钮就立刻能用。
      */
-    private fun startInstallPm() {
+    private fun applyOptionalHintText(pkg: OptionalPkg.Pkg, installed: Boolean) {
+        if (installed) {
+            pmHintBox.visibility = View.GONE
+            return
+        }
+        val running = OptionalPkg.isAnyRunning()
+        val name = pkg.title.substringBefore('（')
+        pmHintText.text = when {
+            running -> getString(R.string.optional_installing, name)
+            pkg.kind == OptionalPkg.Kind.REMOTE_FILE ->
+                getString(R.string.optional_hint_remote, name, pkg.sizeLabel)
+            else ->
+                getString(R.string.optional_hint_asset, name)
+        }
+        pmHintButton.text = getString(
+            if (running) R.string.optional_installing_short else R.string.optional_install
+        )
+        pmHintButton.isEnabled = !running
+        pmHintButton.alpha = if (running) 0.5f else 1f
+    }
+
+    /**
+     * 按需安装当前方法需要的可选组件，并用一个对话框展示安装日志。
+     *
+     * 为什么不放进主安装流程：两个组件都是少数派需求 —— parselmouth 装一次要
+     * 编译十几分钟，rmvpe 权重 173MB。把它们塞进首启安装，等于让所有用户
+     * （包括永远用 harvest 的人）都替它们付代价。
+     */
+    private fun startInstallOptional() {
+        val pkg = optionalPkg ?: OptionalPkg.requiredBy(currentMethod()) ?: return
         if (OptionalPkg.isAnyRunning()) {
-            toast(getString(R.string.pm_installing))
+            toast(getString(R.string.optional_installing_short))
             return
         }
 
@@ -1010,7 +1046,11 @@ class MainActivity : AppCompatActivity() {
         console.bind(LogStore.optional)
 
         val hint = TextView(this).apply {
-            setText(R.string.pm_dialog_hint)
+            text = if (pkg.kind == OptionalPkg.Kind.REMOTE_FILE) {
+                getString(R.string.optional_dialog_hint_remote, pkg.sizeLabel)
+            } else {
+                getString(R.string.optional_dialog_hint_asset)
+            }
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
             textSize = 12f
         }
@@ -1035,9 +1075,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(R.string.pm_dialog_title)
+            .setTitle(getString(R.string.optional_dialog_title, pkg.title.substringBefore('（')))
             .setView(wrap)
-            .setNegativeButton(R.string.pm_close, null)
+            .setNegativeButton(R.string.optional_close, null)
             .create()
 
         // 订阅必须在对话框显示后建立：LogConsole 靠 attach() 挂到通道上，
@@ -1045,22 +1085,25 @@ class MainActivity : AppCompatActivity() {
         dialog.setOnShowListener { console.attach() }
         dialog.setOnDismissListener {
             console.detach()
-            refreshPmHint()
+            refreshOptionalHint()
         }
         dialog.setCanceledOnTouchOutside(false)
         dialog.show()
 
+        applyOptionalHintText(pkg, installed = false)
+
         OptionalPkg.install(
-            this, OptionalPkg.PARSELMOUTH,
+            this, pkg,
             object : OptionalPkg.Listener {
                 override fun onDone(success: Boolean, message: String) {
                     runOnUiThread {
                         if (success) {
-                            pmInstalled = true
+                            optionalInstalledId = pkg.id
                             pmHintBox.visibility = View.GONE
-                            toast(getString(R.string.pm_installed))
+                            toast(message)
                         } else {
-                            toast(getString(R.string.pm_failed))
+                            toast(getString(R.string.optional_failed))
+                            refreshOptionalHint()
                         }
                     }
                 }
@@ -1100,7 +1143,10 @@ class MainActivity : AppCompatActivity() {
         paramFilter.value = p.filter
         paramRms.value = p.rms
         paramProtect.value = p.protect
-        methodSpinner.setSelection(p.method.coerceIn(0, 2), false)
+        methodSpinner.setSelection(
+            p.method.coerceIn(0, resources.getStringArray(R.array.f0_method_values).size - 1),
+            false
+        )
         paramsLoaded = true
     }
 

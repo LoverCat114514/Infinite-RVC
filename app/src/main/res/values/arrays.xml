@@ -5,6 +5,7 @@
         <item>Harvest（稳定）</item>
         <item>PM（最快）</item>
         <item>Crepe（最高质量）</item>
+        <item>RMVPE（最高精度）</item>
     </string-array>
 
     <!-- 音高提取方法：传给后端的值，顺序必须与 f0_methods 一致 -->
@@ -12,5 +13,6 @@
         <item>harvest</item>
         <item>pm</item>
         <item>crepe</item>
+        <item>rmvpe</item>
     </string-array>
 </resources>

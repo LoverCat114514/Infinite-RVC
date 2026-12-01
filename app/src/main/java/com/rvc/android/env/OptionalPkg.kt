@@ -3,58 +3,115 @@ package com.rvc.android.env
 import android.content.Context
 import com.rvc.android.log.LogStore
 import com.rvc.android.log.RvcLog
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 
 /**
- * 可选 Python 组件的按需安装。
+ * 可选组件的按需安装。
  *
  * 为什么要有这个：
  *
- *  `praat-parselmouth` 是 PyPI 上只有源码的 C++ 包（解压后 111MB、1681 个 C/C++ 文件），
- *  没有 aarch64 预编译 wheel，在手机上编译十几分钟起步且极易被 OOM killer 杀掉。
- *  但整个后端只有 `f0_method="pm"` 用到它 —— harvest / crepe / rmvpe 都不需要。
+ * 后端的四种音高提取方法里，有两条依赖不是必需的：
  *
- *  因此默认不装；用户真的要用 pm 时，在这里一键安装：
- *  日志走独立通道（[LogStore.optional]），不干扰环境安装的进度，
- *  成功后 resume 后端即可使用 pm。
+ *  · `pm`    需要 `praat-parselmouth` —— PyPI 上只有源码的 C++ 包（解压后 111MB、
+ *            1681 个 C/C++ 文件），没有 aarch64 wheel，在手机上编译十几分钟起步
+ *            且极易被 OOM killer 杀掉。所以本项目自行编译好 .so 随 APK 预置，
+ *            安装只是解压，几百毫秒完成，全程离线。
+ *
+ *  · `rmvpe` 需要 `rmvpe.pt` 权重 —— 173MB，没法塞进 APK（会让安装包从 9MB
+ *            涨到 180MB，且绝大多数人用 harvest 就够）。所以走联网按需下载，
+ *            支持断点续传与多源回退。
+ *
+ * 两者都不进首启安装流程：让永远用 harvest 的用户替它们付代价是不合理的，
+ * 之前正是 parselmouth 把安装卡在第 9/14 步。
+ *
+ * 安装日志走独立通道（[LogStore.optional]），不干扰环境安装的进度。
  */
 object OptionalPkg {
 
-    /** 已知的可选组件。 */
+    /** 组件的获取方式。 */
+    enum class Kind {
+        /** 随 APK 预置的已编译扩展模块（assets 里的 .xz），安装即解压。 */
+        ASSET_MODULE,
+
+        /** 联网下载的模型权重，落到 app 工作目录。 */
+        REMOTE_FILE,
+    }
+
+    /**
+     * 一个可选组件。
+     *
+     * @param id            稳定标识，用于日志与并发控制
+     * @param title         界面标题
+     * @param why           一句话说明用途与代价
+     * @param kind          获取方式
+     * @param pipName       pip 包名（仅 ASSET_MODULE 的兜底 pip 路径使用）
+     * @param importName    探测用的 Python 模块名（仅 ASSET_MODULE）
+     * @param asset         assets 路径（仅 ASSET_MODULE）
+     * @param remoteUrls    下载源，按顺序回退（仅 REMOTE_FILE）
+     * @param guestDest     相对 app 工作目录的落地路径（仅 REMOTE_FILE）
+     * @param minBytes      认为文件完整的最小字节数
+     * @param sizeLabel     界面展示的体积描述
+     */
     data class Pkg(
         val id: String,
-        val pipName: String,
         val title: String,
         val why: String,
-        /**
-         * 随 APK 预置的、已编译好的扩展模块（assets 路径，xz 压缩）。
-         *
-         * 为什么走预置而不是 pip 现场编译：
-         *  praat-parselmouth 是 22.5MB 的 C++ 源码包（解压 111MB、1681 个源文件），
-         *  PyPI 上没有 Linux aarch64 的 wheel，只能在手机上编译 —— 十几分钟起步，
-         *  还常被 OOM killer 杀掉。用户实测跑过一次，界面上就是无穷的
-         *  "Building wheel ... still running..."。
-         *
-         *  这份 .so 由本项目自行编译产出（Parselmouth + Praat 6.1.38 未修改
-         *  编译产物，CPython 3.10 / Linux aarch64，36MB），已实测能 import
-         *  且 to_pitch_ac 输出正确基频，xz 压缩后 6.9MB。
-         *  安装即解压，几百毫秒完成，全程离线。
-         *  重新构建方式见 THIRD_PARTY_NOTICES.md。
-         */
+        val kind: Kind,
+        val pipName: String = "",
+        val importName: String = "",
         val asset: String? = null,
+        val remoteUrls: List<String> = emptyList(),
+        val guestDest: String = "",
+        val minBytes: Long = 0L,
+        val sizeLabel: String = "",
     )
 
     val PARSELMOUTH = Pkg(
         id = "parselmouth",
-        pipName = "praat-parselmouth",
-        title = "praat-parselmouth（pm 音高提取）",
+        title = "praat-parselmouth（PM 音高提取）",
         why = "只有「PM（快速）」方法需要。已内置编译好的扩展模块，安装只需解压，几秒完成。",
+        kind = Kind.ASSET_MODULE,
+        pipName = "praat-parselmouth",
+        importName = "parselmouth",
         asset = "optional/parselmouth.cpython-310-aarch64-linux-gnu.so.xz",
+        minBytes = 30_000_000L,
+        sizeLabel = "36MB（已内置）",
     )
 
-    val ALL = listOf(PARSELMOUTH)
+    val RMVPE = Pkg(
+        id = "rmvpe",
+        title = "RMVPE 音高模型（RMVPE 音高提取）",
+        why = "只有「RMVPE（最高精度）」方法需要。模型权重约 173MB，需联网下载，支持断点续传。",
+        kind = Kind.REMOTE_FILE,
+        remoteUrls = listOf(
+            "https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt",
+            "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt",
+        ),
+        guestDest = "assets/rmvpe/rmvpe.pt",
+        // 官方 rmvpe.pt 为 181184272 字节；放宽到 170MB 容忍镜像的微小差异。
+        minBytes = 170_000_000L,
+        sizeLabel = "173MB（需下载）",
+    )
+
+    val ALL = listOf(PARSELMOUTH, RMVPE)
+
+    fun byId(id: String): Pkg? = ALL.firstOrNull { it.id == id }
+
+    /**
+     * 某个音高提取方法需要哪个可选组件；不需要则返回 null。
+     *
+     * harvest / crepe 的依赖是必需的，已随环境装好，这里返回 null。
+     */
+    fun requiredBy(f0Method: String): Pkg? = when (f0Method) {
+        "pm" -> PARSELMOUTH
+        "rmvpe" -> RMVPE
+        else -> null
+    }
 
     interface Listener {
         /** 进度提示（主线程外的调用方自行切线程）。 */
@@ -72,100 +129,94 @@ object OptionalPkg {
 
     fun isAnyRunning(): Boolean = running != null
 
-    /** 检查是否已安装（用 import 探测，比查 pip 元数据可靠）。 */
-    fun isInstalled(context: Context, pkg: Pkg): Boolean {
-        val log = File(EnvPaths.logsDir(context), "optional-probe.log")
-        val code = try {
-            ProotRunner(context).execSync(
-                listOf("/bin/bash", "-lc", "python3 -c 'import ${importName(pkg)}'"),
-                log
-            )
-        } catch (_: Exception) {
-            return false
+    /** 正在安装的组件 id，供界面显示文案。 */
+    fun runningId(): String? = running
+
+    /**
+     * 检查是否已就绪。
+     *
+     * ASSET_MODULE 用 proot 内 import 探测 —— 文件名对不代表 ABI 对；
+     * REMOTE_FILE 只看文件存在且尺寸达标 —— 权重文件没有可靠的快速校验手段，
+     * 尺寸是唯一能秒判的信号（下载时已经做过长度校验）。
+     */
+    fun isInstalled(context: Context, pkg: Pkg): Boolean = when (pkg.kind) {
+        Kind.ASSET_MODULE -> probeImport(context, pkg)
+        Kind.REMOTE_FILE -> {
+            val f = remoteTarget(context, pkg)
+            f.isFile && f.length() >= pkg.minBytes
         }
-        return code == 0
     }
 
-    private fun importName(pkg: Pkg): String = when (pkg.id) {
-        "parselmouth" -> "parselmouth"
-        else -> pkg.pipName.replace('-', '_')
+    private fun probeImport(context: Context, pkg: Pkg): Boolean {
+        val log = File(EnvPaths.logsDir(context), "optional-probe.log")
+        return try {
+            ProotRunner(context).execSync(
+                listOf("/bin/bash", "-lc", "python3 -c 'import ${pkg.importName}'"),
+                log
+            ) == 0
+        } catch (e: Exception) {
+            RvcLog.e("optional: probe ${pkg.id} failed", e)
+            false
+        }
     }
+
+    /** REMOTE_FILE 的宿主侧落地路径。app 工作目录在 proot 内就是 /root/rvc-app。 */
+    private fun remoteTarget(context: Context, pkg: Pkg): File =
+        File(EnvPaths.appRoot(context), pkg.guestDest)
+
+    /** 把 guest 路径转成给用户看的路径，避免界面里出现宿主私有目录。 */
+    fun guestPathOf(pkg: Pkg): String =
+        if (pkg.kind == Kind.REMOTE_FILE) "/root/rvc-app/${pkg.guestDest}" else ""
 
     /**
      * 安装。
      *
-     * @param mirror pip 源；null 时按国内镜像顺序尝试
+     * 同一时刻只允许一个组件在装：两个组件都是 IO 密集 + 写同一个 app 目录，
+     * 并发只会互相拖慢，且日志通道会交错到无法阅读。
      */
     fun install(context: Context, pkg: Pkg, listener: Listener? = null) {
         listener?.let { observers.addIfAbsent(it) }
         synchronized(installLock) {
             if (running != null) {
-                broadcast("已有可选组件在安装（$running），本次只观察进度", false)
+                broadcast("已有组件在安装（${running}），本次只观察进度", false)
                 return
             }
             running = pkg.id
         }
 
-        LogStore.optional.append("===== 开始安装可选组件：${pkg.title} =====")
+        LogStore.optional.append("===== 开始安装：${pkg.title} =====")
         LogStore.optional.append(pkg.why)
 
         Thread {
             var ok = false
-            var msg = ""
+            val msg: String
             try {
-                if (pkg.asset != null) {
-                    // 预置扩展：解压到 guest 的 dist-packages 即可，全程离线。
-                    ok = installFromAsset(context, pkg)
-                    msg = if (ok) {
-                        "安装成功，可以把音高提取方法切换为「PM（快速）」了"
-                    } else {
-                        "安装失败，详见上方日志（可改用 harvest / crepe）"
-                    }
-                } else {
-                    // 没有预置产物时才回退到 pip。
-                    val mirrors = listOf(
-                        "https://mirrors.aliyun.com/pypi/simple",
-                        "https://pypi.tuna.tsinghua.edu.cn/simple",
-                        "https://mirrors.huaweicloud.com/repository/pypi/simple",
-                    )
-                    for ((idx, m) in mirrors.withIndex()) {
-                        LogStore.optional.append("[optional] 使用源（${idx + 1}/${mirrors.size}）：$m")
-                        val code = installFrom(context, pkg, m)
-                        if (code == 0) {
-                            ok = true
-                            break
-                        }
-                        // 编译失败换源没意义：只在能判断为网络问题时才继续下一个源
-                        val tail = readOptionalTail(context)
-                        val networkIssue = tail.contains("Connection") ||
-                            tail.contains("timeout", true) ||
-                            tail.contains("Temporary failure")
-                        if (!networkIssue) {
-                            LogStore.optional.append("[optional] 非网络错误，停止换源")
-                            break
-                        }
-                        LogStore.optional.append("[optional] 该源不通，换下一个")
-                    }
-                    msg = if (ok) {
-                        "安装成功，可以把音高提取方法切换为「PM（快速）」了"
-                    } else {
-                        "安装失败，详见日志（可改用 harvest / crepe）"
-                    }
+                ok = when (pkg.kind) {
+                    Kind.ASSET_MODULE -> installFromAsset(context, pkg)
+                    Kind.REMOTE_FILE -> downloadRemote(context, pkg)
                 }
-
-                if (ok) LogStore.optional.append("[ok] $msg")
-                else LogStore.optional.append("[error] $msg")
+                msg = if (ok) {
+                    "安装成功，可以把音高提取方法切换为「${pkg.title.substringBefore('（')}」了"
+                } else {
+                    "安装失败，详见上方日志（其余音高方法不受影响）"
+                }
+                LogStore.optional.append(if (ok) "[ok] $msg" else "[error] $msg")
             } catch (e: Exception) {
-                RvcLog.e("optional: install failed", e)
-                msg = "安装异常：${e.message}"
-                LogStore.optional.append("[error] $msg")
+                RvcLog.e("optional: install ${pkg.id} failed", e)
+                LogStore.optional.append("[error] 安装异常：${e.message}")
+                broadcast("安装异常：${e.message}", false)
+                synchronized(installLock) { running = null }
+                observers.clear()
+                return@Thread
             } finally {
                 synchronized(installLock) { running = null }
-                broadcast(msg, ok)
-                observers.clear()
             }
+            broadcast(msg, ok)
+            observers.clear()
         }.also { it.name = "rvc-optional-${pkg.id}"; it.start() }
     }
+
+    // ==================== ASSET_MODULE ====================
 
     /**
      * 从 APK assets 解压预置的扩展模块到 guest 的 dist-packages。
@@ -208,10 +259,8 @@ object OptionalPkg {
             }
             val cost = System.currentTimeMillis() - started
             val size = dest.length()
-            LogStore.optional.append(
-                "[optional] 解压完成：${size / 1048576} MB，耗时 ${cost} ms"
-            )
-            if (size < 30_000_000L) {
+            LogStore.optional.append("[optional] 解压完成：${size / 1048576} MB，耗时 $cost ms")
+            if (size < pkg.minBytes) {
                 // 尺寸明显不对说明解压被截断，宁可报错也不要留个坏文件
                 LogStore.optional.append("[error] 解压结果异常（$size 字节），已删除")
                 dest.delete()
@@ -225,13 +274,13 @@ object OptionalPkg {
         }
 
         // 解压完必须真跑一次 import —— 文件名对不代表 ABI 对。
-        LogStore.optional.append("[optional] 校验：在 proot 内 import ${importName(pkg)}")
+        LogStore.optional.append("[optional] 校验：在 proot 内 import ${pkg.importName}")
         val probeLog = File(EnvPaths.logsDir(context), "optional-probe.log")
         val code = try {
             ProotRunner(context).execSync(
                 listOf(
                     "/bin/bash", "-lc",
-                    "python3 -c 'import ${importName(pkg)} as m; " +
+                    "python3 -c 'import ${pkg.importName} as m; " +
                         "print(\"OK\", getattr(m, \"__version__\", \"?\"))'"
                 ),
                 probeLog
@@ -241,9 +290,7 @@ object OptionalPkg {
             return false
         }
         if (code != 0) {
-            val tail = runCatching {
-                probeLog.readText().takeLast(1200)
-            }.getOrDefault("")
+            val tail = runCatching { probeLog.readText().takeLast(1200) }.getOrDefault("")
             LogStore.optional.append("[error] import 校验失败（返回码 $code）：")
             for (l in tail.lines()) LogStore.optional.append("[error]   $l")
             return false
@@ -252,53 +299,167 @@ object OptionalPkg {
         return true
     }
 
-    /** 最近一次安装的日志尾部，用于判断失败是否属于网络问题。 */
-    @Volatile
-    private var lastTail = ""
+    // ==================== REMOTE_FILE ====================
 
     /**
-     * 在 proot 内执行 pip install，**逐行**把输出送进可选通道。
+     * 下载模型权重。
      *
-     * 不用 execSync：那个方法把输出重定向到文件，界面上看不到任何进度，
-     * 而这个包要编译十几分钟，全程没输出用户会以为卡死。
+     * 直接写宿主侧的 app 工作目录（proot 里就是 /root/rvc-app），
+     * 不经过 guest —— 大文件走 proot 只会多一层开销，没有任何好处。
+     *
+     * 断点续传逻辑与 rootfs 下载同源：416 说明已下完、206 校验区间、
+     * 200 清空重写。区别是这里不需要解压校验，尺寸达标即可。
      */
-    private fun installFrom(context: Context, pkg: Pkg, mirror: String): Int {
-        val latch = java.util.concurrent.CountDownLatch(1)
-        val exit = java.util.concurrent.atomic.AtomicInteger(-1)
-        val sb = StringBuilder()
-        val maxJobs = "MAX_JOBS=1"   // 手机上并发编译容易 OOM，限单线程
-        try {
-            ProotRunner(context).execStreaming(
-                args = listOf(
-                    "/bin/bash", "-lc",
-                    "cd /root/rvc-app && $maxJobs python3 -m pip install " +
-                        "--no-cache-dir --timeout 120 --retries 3 " +
-                        "-i $mirror ${pkg.pipName}"
-                ),
-                onLine = { line ->
-                    LogStore.optional.append(line)
-                    synchronized(sb) {
-                        sb.append(line).append('\n')
-                        if (sb.length > 16_000) sb.delete(0, sb.length - 8_000)
-                    }
-                },
-                onExit = { code ->
-                    exit.set(code)
-                    latch.countDown()
-                }
-            )
-            // pip 编译可能很久，这里按"有输出就在动"来判断，不设硬上限；
-            // 用户可以在界面上取消（见 cancel()）。
-            latch.await()
-        } catch (e: Exception) {
-            LogStore.optional.append("[error] 无法启动安装进程：${e.message}")
-            return -1
+    private fun downloadRemote(context: Context, pkg: Pkg): Boolean {
+        val dest = remoteTarget(context, pkg)
+        dest.parentFile?.mkdirs()
+
+        if (dest.isFile && dest.length() >= pkg.minBytes) {
+            LogStore.optional.append("[optional] 已存在（${dest.length() / 1048576} MB），跳过下载")
+            return true
         }
-        lastTail = synchronized(sb) { sb.toString() }
-        return exit.get()
+
+        val part = File(dest.parentFile, dest.name + ".part")
+        val client = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            // 大文件读超时给足：手机上后台下载时系统可能长时间不给带宽
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+
+        LogStore.optional.append("[optional] 目标：${guestPathOf(pkg)}")
+
+        for ((index, url) in pkg.remoteUrls.withIndex()) {
+            LogStore.optional.append("[optional] 源（${index + 1}/${pkg.remoteUrls.size}）：$url")
+            try {
+                if (downloadOne(client, url, part, pkg)) {
+                    if (dest.exists()) dest.delete()
+                    if (!part.renameTo(dest)) {
+                        part.copyTo(dest, overwrite = true)
+                        part.delete()
+                    }
+                    LogStore.optional.append(
+                        "[ok] 下载完成：${dest.length() / 1048576} MB"
+                    )
+                    return true
+                }
+            } catch (e: Exception) {
+                LogStore.optional.append("[optional] 该源失败：${e.message}")
+                RvcLog.w("optional: rmvpe download failed from $url: ${e.message}")
+            }
+        }
+        if (part.exists()) part.delete()
+        return false
     }
 
-    private fun readOptionalTail(context: Context): String = lastTail
+    /**
+     * 单源下载，带断点续传。
+     *
+     * @return 是否拿到完整文件（已写入 [part]）
+     */
+    private fun downloadOne(
+        client: OkHttpClient,
+        url: String,
+        part: File,
+        pkg: Pkg,
+    ): Boolean {
+        var attempt = 0
+        var restart = false
+        while (true) {
+            attempt++
+            if (attempt > 100) {
+                LogStore.optional.append("[error] 重试次数过多，放弃该源")
+                return false
+            }
+            val localLen = if (restart) 0L else part.length()
+            if (restart && part.exists()) part.delete()
+            restart = false
+
+            val req = Request.Builder()
+                .url(url)
+                .header("Range", "bytes=$localLen-")
+                .header("User-Agent", "Infinite-RVC/1.0")
+                .get()
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                when (resp.code) {
+                    416 -> {
+                        // 本地已下满（或超出），直接判定完成
+                        val total = resp.header("Content-Range")
+                            ?.substringAfter('/', "")?.trim()?.toLongOrNull() ?: -1L
+                        if (part.length() >= pkg.minBytes) {
+                            LogStore.optional.append("[optional] 本地文件已完整，跳过")
+                            return true
+                        }
+                        if (total > 0 && part.length() > total) {
+                            java.io.RandomAccessFile(part, "rw").use { it.setLength(total) }
+                            return part.length() >= pkg.minBytes
+                        }
+                        restart = true
+                    }
+
+                    200, 206 -> {
+                        val body = resp.body ?: throw IllegalStateException("空响应体")
+                        val total: Long
+                        if (resp.code == 206) {
+                            val cr = resp.header("Content-Range") ?: run {
+                                restart = true
+                                throw IllegalStateException("服务器 206 缺少 Content-Range")
+                            }
+                            val parsed = Regex("""bytes\s+(\d+)-(\d+)/(\d+)""").find(cr)
+                                ?: run {
+                                    restart = true
+                                    throw IllegalStateException("Content-Range 格式异常：$cr")
+                                }
+                            val start = parsed.groupValues[1].toLong()
+                            total = parsed.groupValues[3].toLong()
+                            if (start != localLen) {
+                                restart = true
+                                throw IllegalStateException("续传起点 $start 与本地 $localLen 不一致")
+                            }
+                        } else {
+                            total = body.contentLength()
+                            if (localLen > 0 && part.exists()) part.delete()
+                        }
+
+                        var written = if (resp.code == 206) localLen else 0L
+                        var lastReport = 0L
+                        FileOutputStream(part, resp.code == 206).use { out ->
+                            body.byteStream().use { input ->
+                                val buf = ByteArray(256 * 1024)
+                                var read: Int
+                                while (input.read(buf).also { read = it } > 0) {
+                                    out.write(buf, 0, read)
+                                    written += read
+                                    // 节流到每 4MB 一条，避免上万条日志把通道刷满
+                                    if (written - lastReport >= 4L * 1024 * 1024) {
+                                        lastReport = written
+                                        val pct = if (total > 0) written * 100 / total else -1
+                                        LogStore.optional.append(
+                                            "[optional] 已下载 ${written / 1048576} MB" +
+                                                if (pct >= 0) "（$pct%）" else ""
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (total > 0 && part.length() == total) return true
+                        if (total > 0 && part.length() > total) {
+                            java.io.RandomAccessFile(part, "rw").use { it.setLength(total) }
+                            return part.length() >= pkg.minBytes
+                        }
+                        // 连接提前结束：下一轮按新长度续传
+                        LogStore.optional.append(
+                            "[optional] 连接中断（${part.length() / 1048576} MB），继续续传"
+                        )
+                    }
+
+                    else -> throw IllegalStateException("HTTP ${resp.code}")
+                }
+            }
+        }
+    }
 
     private fun broadcast(message: String, success: Boolean) {
         for (l in observers) {

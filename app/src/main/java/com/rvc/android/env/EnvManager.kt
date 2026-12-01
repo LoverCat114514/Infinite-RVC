@@ -31,7 +31,7 @@ class EnvManager(private val context: Context) {
 
         private const val CONNECT_TIMEOUT = 30L
         private const val READ_TIMEOUT = 600L
-        private const val BACKEND_REVISION = "2026-12-01-infinite-rvc-v07"
+        private const val BACKEND_REVISION = "2026-12-01-infinite-rvc-v08"
 
         // ==================== 安装执行权（进程级唯一）====================
         // 之前 MainActivity 和 RvcService 各自 new EnvManager().install()，
@@ -326,7 +326,8 @@ class EnvManager(private val context: Context) {
                         line.contains("安装 Python3.10") || line.contains("apt install") -> broadcastStage("安装依赖环境", 0.2f, line)
                         line.contains("安装 Python 依赖") -> broadcastStage("安装依赖环境", 0.35f, line)
                         line.contains("hubert_base.pt") && !line.contains("跳过") -> broadcastStage("安装依赖环境", 0.75f, line)
-                        line.contains("hubert_base.pt 下载完成") -> broadcastStage("安装依赖环境", 0.9f, line)
+                        line.contains("hubert_base.pt 下载完成") -> broadcastStage("安装依赖环境", 0.85f, line)
+                        line.contains("rmvpe.pt") && !line.contains("跳过") -> broadcastStage("安装依赖环境", 0.92f, line)
                         line.contains("环境准备完成") -> broadcastStage("安装依赖环境", 1f, line)
                         line.contains("警告: hubert_base.pt 下载失败") -> broadcastStage("安装依赖环境", 0.9f, "权重待手动补下载")
                     }
