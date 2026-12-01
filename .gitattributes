@@ -1,0 +1,19 @@
+# 统一换行符，避免 Windows 检出后脚本失效
+* text=auto eol=lf
+
+# 二进制资源不做换行转换
+*.png binary
+*.webp binary
+*.jpg binary
+*.jpeg binary
+*.so binary
+*.so.* binary
+*.xz binary
+*.jar binary
+*.keystore binary
+proot binary
+proot-loader binary
+
+# Gradle wrapper 脚本需要可执行位
+gradlew text eol=lf
+*.sh text eol=lf
