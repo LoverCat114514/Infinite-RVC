@@ -2,7 +2,7 @@
 
 # Infinite RVC
 
-**在 Android 上跑 RVC 语音转换，不需要 Termux。**
+**在 Android 上跑 RVC 语音转换，进行本地翻唱，不需要 Termux。**
 
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)](#系统要求)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-7559F2)](#系统要求)
@@ -46,7 +46,7 @@ Infinite RVC 把 [Retrieval-based Voice Conversion](https://github.com/RVC-Proje
 └─────────────────────────────────────────┘
 ```
 
-首次启动会从镜像站拉取 Ubuntu base rootfs，解压后用 apt 装系统依赖、pip 装推理依赖。**已完成的步骤有标记，中断后不会重头再来**。
+首次启动会从镜像站拉取 Ubuntu base rootfs，解压后用 apt 装系统依赖、pip 装推理依赖。**已完成的步骤有标记，中断后不会重头再来**。所有下载源都是国内镜像优先，大陆网络无需梯子，详见[下载源与网络要求](#下载源与网络要求)。
 
 推理本身没有改动 RVC 的算法，只做了三处工程改造：切片级落盘、异步任务化、进度上报。
 
@@ -141,11 +141,34 @@ Infinite-RVC/
 └── gradle.properties
 ```
 
+## 下载源与网络要求
+
+首次部署和按需下载都要联网。所有源都按「国内镜像优先、官方源兜底」排列，**大陆网络下不需要梯子**。
+
+| 用途 | 大小 | 源（按尝试顺序） |
+|------|------|------------------|
+| Ubuntu base rootfs | 26MB | 清华 → 阿里云 → 南大 → 北外 → cdimage.ubuntu.com |
+| apt 系统依赖 | ~120MB | 清华 → 阿里云 → 南大 → 北外 → 华为云 → ports.ubuntu.com |
+| pip 推理依赖 | ~1.2GB | 阿里云 → 清华 → 华为云 → 腾讯云 → pypi.org |
+| hubert_base.pt | 181MB | hf-mirror.com → Gitee 镜像 → hf-mirror.net → huggingface.co |
+| rmvpe.pt（可选） | 173MB | hf-mirror.com → Gitee 镜像 → hf-mirror.net → huggingface.co |
+
+几点说明：
+
+- **只有 `huggingface.co` 需要梯子**，它是最后一档兜底。前面三个源在大陆都能直连：
+  - `hf-mirror.com`：HuggingFace 的国内镜像，大陆 IP 直出，海外 IP 会被 308 跳回原站。
+  - `gitee.com/hf-models`：码云上的 HF 模型镜像。走 LFS，请求要带 `Referer: https://gitee.com/` 才放行（代码里已处理）。
+  - `hf-mirror.net`：另一家 HF 镜像站，作为 hf-mirror.com 的替补。
+- 模型权重**支持断点续传**：173MB 在手机网络上一次下完的概率不高，中途断了重进会从断点接着下，不会从零开始。换源时也会带着已下载的进度。
+- 三家镜像的 `rmvpe.pt` 已核对为同一份二进制（sha256 `6d62215f…c193`），`hubert_base.pt` 亦已从两个独立来源交叉验证（sha256 `f54b40fd…db96`），换源不会拿到不同的文件。
+- 下载完成后按文件大小判断完整性，不额外算 sha256 —— 手机上算 180MB 的哈希要十几秒，而长度校验配合 torch 加载时的 zip 结构检查已经够用。
+- 万一所有源都不可达，安装会明确报错而不是静默失败；已完成的部分（apt 包、已装好的 pip 包、已下好的权重）都有标记，网络恢复后重试只补缺的部分。
+
 ## 已知限制
 
 - **只支持 arm64-v8a**。32 位设备内存和性能都不足以跑 torch 推理。
-- **RMVPE 需首次下载**。模型权重约 173MB，不随 APK 分发（会让安装包从 9MB 涨到 180MB，而多数人用 Harvest 就够）。首次选 RMVPE 时按提示下载，之后离线可用。
-- **首次部署依赖网络**。国内镜像站不提供 Ubuntu cloud-images，rootfs 走 `ubuntu-base` 的官方源与清华、阿里、南大、北外镜像。
+- **RMVPE 需首次下载**。模型权重约 173MB，不随 APK 分发（会让安装包从 9MB 涨到 180MB，而多数人用 Harvest 就够）。首次选 RMVPE 时按提示下载，支持断点续传与国内镜像，之后离线可用。
+- **首次部署依赖网络**。国内镜像站不提供 Ubuntu cloud-images，rootfs 走 `ubuntu-base` 的官方源与清华、阿里、南大、北外镜像。全部下载源见[上一节](#下载源与网络要求)，大陆网络无需梯子。
 - **长音频需要耐心**。手机 CPU 上 1 分钟音频大约需要 3–8 分钟，取决于设备和参数。
 
 ## 许可

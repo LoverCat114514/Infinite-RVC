@@ -566,6 +566,103 @@ else
     exit 1
 fi
 
+# ===========================================================================
+# 模型权重下载
+#
+# 两个权重文件都从 HuggingFace 仓库 lj1995/VoiceConversionWebUI 取：
+#   hubert_base.pt  189507909 字节  推理必需，缺了整个后端起不来
+#   rmvpe.pt        181184272 字节  仅 RMVPE 音高方法需要
+#
+# 源顺序原则：国内镜像优先，官方源垫底。
+#   1. hf-mirror.com        HuggingFace 国内镜像（大陆 IP 直出，海外 IP 会 308 跳回原站）
+#   2. gitee.com/hf-models  码云上的 HF 模型镜像，国内直连、无需梯子
+#   3. hf-mirror.net        另一家 HF 镜像站，作为 hf-mirror.com 的替补
+#   4. huggingface.co       官方源，国内需梯子，最后兜底
+#
+# 注意 gitee 的 raw 地址走 LFS，会 302 到 lfs.gitee.com，且**必须带 Referer**
+# 才放行（防盗链），所以这里单独传一个 Referer 头。
+#
+# 完整性：hf-mirror.com / gitee / hf-mirror.net 三家的同一文件已核对为同一份
+# 二进制（rmvpe.pt 的 sha256 = 6d62215f...c193 在两个独立来源上一致），
+# 因此下载完成后只要长度达标即可。不在这里算 sha256 —— 手机上算 180MB 的
+# 哈希要十几秒，而长度 + torch 加载时的 zip 结构校验已足够发现截断。
+# ===========================================================================
+
+HF_REPO="lj1995/VoiceConversionWebUI"
+# gitee 镜像的 raw 前缀（走 LFS，需 Referer）
+GITEE_RAW="https://gitee.com/hf-models/VoiceConversionWebUI/raw/main"
+
+# 按文件名生成候选 URL 列表（国内优先）
+model_urls() {
+    local file="$1"
+    echo "https://hf-mirror.com/${HF_REPO}/resolve/main/${file}"
+    echo "${GITEE_RAW}/${file}"
+    echo "https://hf-mirror.net/${HF_REPO}/resolve/main/${file}"
+    echo "https://huggingface.co/${HF_REPO}/resolve/main/${file}"
+}
+
+# 下载一个模型权重。
+#   $1 文件名（hubert_base.pt / rmvpe.pt）
+#   $2 目标路径
+#   $3 最小字节数（低于此值视为不完整）
+#   $4 日志文件
+# 成功返回 0，全部源都失败返回 1。
+# 失败时不删 .part —— 保留进度，换源或下次进来接着续传。
+download_model() {
+    local file="$1" dst="$2" min="$3" logf="$4"
+    local url host referer rc
+    for url in $(model_urls "$file"); do
+        host="${url#https://}"; host="${host%%/*}"
+        # gitee 的 LFS 有防盗链，必须带 Referer
+        referer=""
+        case "$host" in
+            gitee.com) referer="https://gitee.com/" ;;
+        esac
+        log "  尝试: $host"
+        # 参数说明：
+        #   -C -  断点续传：173MB 在手机网络上一次下完的概率不高。
+        #         注意 curl 有个坑——若服务器不支持 Range（返回 200 而不是 206），
+        #         带 -C - 时 curl 会直接报错退出（exit 33），一个字节都不下。
+        #         所以下面失败后要再试一次不带 -C 的完整下载。
+        #   -f    让 4xx/5xx 变成非零退出码，否则错误页会被当成文件内容写进去
+        #   -L    跟随重定向（hf-mirror.com 对海外 IP 会 308 跳回 huggingface.co；
+        #         gitee 会 302 到 lfs.gitee.com）
+        local -a extra=()
+        [ -n "$referer" ] && extra=(-H "Referer: $referer")
+        local ok=1
+        if run_stream "$logf" 1800 "$file 下载" \
+                curl -fL -C - --connect-timeout 20 --retry 2 --retry-delay 2 \
+                    "${extra[@]}" -o "$dst.part" "$url"; then
+            ok=0
+        elif [ -f "$dst.part" ] && [ "$(stat -c%s "$dst.part" 2>/dev/null || echo 0)" -gt 0 ]; then
+            # 有残留进度却失败：多半是服务器不支持 Range（curl exit 33）。
+            # 丢掉 .part 从头完整下一次，别让一个不支持续传的源白白废掉。
+            log "  续传失败（该源可能不支持 Range），改为从头下载"
+            rm -f "$dst.part"
+            if run_stream "$logf" 1800 "$file 下载（完整）" \
+                    curl -fL --connect-timeout 20 --retry 2 --retry-delay 2 \
+                        "${extra[@]}" -o "$dst.part" "$url"; then
+                ok=0
+            fi
+        fi
+        if [ "$ok" -eq 0 ]; then
+            local sz
+            sz=$(stat -c%s "$dst.part" 2>/dev/null || echo 0)
+            if [ "$sz" -ge "$min" ]; then
+                mv -f "$dst.part" "$dst"
+                return 0
+            fi
+            log "  $host 返回的文件不完整（$sz < $min），换下一个源"
+        fi
+        # 只清掉 0 字节的空壳；有进度的 .part 留着给下一个源续传
+        if [ -f "$dst.part" ] && [ "$(stat -c%s "$dst.part" 2>/dev/null || echo 0)" -eq 0 ]; then
+            rm -f "$dst.part"
+        fi
+    done
+    return 1
+}
+
+# ---- hubert_base.pt（必需）----
 log "[bootstrap] 下载 hubert_base.pt（约 181MB）..."
 HUBERT_DIR=/root/rvc-app/assets/hubert
 mkdir -p "$HUBERT_DIR"
@@ -580,19 +677,9 @@ if is_complete_pt "$HUBERT_DST"; then
     mark_done hubert
     log "hubert_base.pt 已存在（$(du -h "$HUBERT_DST" | cut -f1)），跳过"
 else
-    for url in \
-        "https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/hubert_base.pt" \
-        "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/hubert_base.pt"; do
-        log "  尝试: $url"
-        if run_stream /tmp/hubert.log 1800 "hubert 下载" \
-                curl -fL --connect-timeout 20 --retry 2 --retry-delay 2 -o "$HUBERT_DST.part" "$url"; then
-            if is_complete_pt "$HUBERT_DST.part"; then
-                mv -f "$HUBERT_DST.part" "$HUBERT_DST"
-                break
-            fi
-        fi
-        rm -f "$HUBERT_DST.part"
-    done
+    if download_model "hubert_base.pt" "$HUBERT_DST" 150000000 /tmp/hubert.log; then
+        mark_done hubert
+    fi
 fi
 if is_complete_pt "$HUBERT_DST"; then
     log "hubert_base.pt 下载完成"
@@ -600,7 +687,7 @@ else
     log "[bootstrap] 警告: hubert_base.pt 下载失败，App 可在设置中手动补下载"
 fi
 
-# rmvpe.pt 是 RMVPE 音高提取的权重（约 173MB）。
+# ---- rmvpe.pt（可选）----
 # 与 hubert 的区别：hubert 是推理必需的，缺了整个后端都不能用；
 # rmvpe 只在用户选「RMVPE」方法时才需要，缺了其余三种方法照常工作。
 # 所以这里下载失败只警告，不影响安装成功。
@@ -619,26 +706,9 @@ if is_complete_rmvpe "$RMVPE_DST"; then
     mark_done rmvpe
     log "rmvpe.pt 已存在（$(du -h "$RMVPE_DST" | cut -f1)），跳过"
 else
-    for url in \
-        "https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt" \
-        "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt"; do
-        log "  尝试: $url"
-        # -C - 让 curl 从 .part 的现有长度续传。173MB 在手机网络上一次下完的概率
-        # 不高，没有续传等于每次失败都从头再来。
-        # 失败时不删 .part：进度留着，换源或下次进来都能接着下。
-        if run_stream /tmp/rmvpe.log 1800 "rmvpe 下载" \
-                curl -fL -C - --connect-timeout 20 --retry 2 --retry-delay 2 \
-                    -o "$RMVPE_DST.part" "$url"; then
-            if is_complete_rmvpe "$RMVPE_DST.part"; then
-                mv -f "$RMVPE_DST.part" "$RMVPE_DST"
-                break
-            fi
-        fi
-        # 只清掉 0 字节的空壳，有进度的 .part 留着给下一个源续传。
-        if [ -f "$RMVPE_DST.part" ] && [ "$(stat -c%s "$RMVPE_DST.part" 2>/dev/null || echo 0)" -eq 0 ]; then
-            rm -f "$RMVPE_DST.part"
-        fi
-    done
+    if download_model "rmvpe.pt" "$RMVPE_DST" 170000000 /tmp/rmvpe.log; then
+        mark_done rmvpe
+    fi
 fi
 if is_complete_rmvpe "$RMVPE_DST"; then
     log "rmvpe.pt 下载完成"

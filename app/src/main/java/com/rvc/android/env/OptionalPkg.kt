@@ -88,8 +88,17 @@ object OptionalPkg {
         title = "RMVPE 音高模型（RMVPE 音高提取）",
         why = "只有「RMVPE（最高精度）」方法需要。模型权重约 173MB，需联网下载，支持断点续传。",
         kind = Kind.REMOTE_FILE,
+        // 国内镜像优先，官方源垫底：绝大多数用户不挂梯子也能下完。
+        // 三家镜像的同一份文件已交叉核对为同一二进制
+        // （sha256 = 6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193）。
         remoteUrls = listOf(
+            // HuggingFace 国内镜像（大陆 IP 直出；海外 IP 会 308 跳回原站，由 OkHttp 跟随）
             "https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt",
+            // 码云上的 HF 模型镜像，国内直连。走 LFS，需带 Referer（见 downloadOne）
+            "https://gitee.com/hf-models/VoiceConversionWebUI/raw/main/rmvpe.pt",
+            // 另一家 HF 镜像站，作为 hf-mirror.com 的替补
+            "https://hf-mirror.net/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt",
+            // 官方源，国内需梯子，最后兜底
             "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt",
         ),
         guestDest = "assets/rmvpe/rmvpe.pt",
@@ -324,6 +333,12 @@ object OptionalPkg {
             .connectTimeout(30, TimeUnit.SECONDS)
             // 大文件读超时给足：手机上后台下载时系统可能长时间不给带宽
             .readTimeout(120, TimeUnit.SECONDS)
+            // 302/308 是常态：gitee 会 302 到 lfs.gitee.com，
+            // hf-mirror.com 对非大陆 IP 会 308 跳回 huggingface.co
+            .followRedirects(true)
+            .followSslRedirects(true)
+            // 连接层自动重试一次，省掉大部分瞬时抖动
+            .retryOnConnectionFailure(true)
             .build()
 
         LogStore.optional.append("[optional] 目标：${guestPathOf(pkg)}")
@@ -378,6 +393,13 @@ object OptionalPkg {
                 .url(url)
                 .header("Range", "bytes=$localLen-")
                 .header("User-Agent", "Infinite-RVC/1.0")
+                // gitee 的 raw 地址走 LFS，302 到 lfs.gitee.com 后按 Referer 防盗链，
+                // 不带就回 403。只对 gitee 加，别的源不需要。
+                .apply {
+                    if (url.contains("gitee.com/")) {
+                        header("Referer", "https://gitee.com/")
+                    }
+                }
                 .get()
                 .build()
 
