@@ -78,7 +78,7 @@ Infinite RVC 把 [Retrieval-based Voice Conversion](https://github.com/RVC-Proje
 需要 JDK 17、Android SDK（compileSdk 35、build-tools 34+）。
 
 ```bash
-git clone <this-repo>
+git clone https://github.com/<你的用户名>/Infinite-RVC.git
 cd Infinite-RVC
 
 # local.properties 指向你的 SDK
