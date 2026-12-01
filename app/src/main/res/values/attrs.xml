@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="ParamSlider">
+        <attr name="psLabel" format="string" />
+        <attr name="psHint" format="string" />
+        <attr name="psMin" format="float" />
+        <attr name="psMax" format="float" />
+        <attr name="psStep" format="float" />
+        <attr name="psDefault" format="float" />
+        <attr name="psSuffix" format="string" />
+        <attr name="psInteger" format="boolean" />
+    </declare-styleable>
+</resources>

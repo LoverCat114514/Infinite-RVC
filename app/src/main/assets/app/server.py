@@ -1,0 +1,1231 @@
+"""
+RVC翻唱工具 Web服务器
+提供翻唱功能的Web API
+
+Android APK 专用改造：
+- /api/convert 异步任务化：提交后立即返回 task_id，后台线程执行转换
+- 切片级落盘：pipeline 每推理完一段立即写分片 WAV，进程崩溃/被杀也不丢已完成部分
+- /api/task/<task_id> 轮询任务状态：阶段、进度百分比、结果、错误
+- 启动时扫描孤儿分片目录，合并恢复上次崩溃遗留的部分结果
+- 默认仅监听 127.0.0.1，只允许 App 本机访问
+"""
+
+import os
+import sys
+import uuid
+import json
+import logging
+import re
+import time
+import threading
+import traceback
+from pathlib import Path
+from datetime import datetime
+
+import numpy as np
+from scipy.io import wavfile
+
+from flask import Flask, request, jsonify, send_file, render_template, Response
+from flask_cors import CORS
+from werkzeug.utils import secure_filename
+
+# 添加当前目录到路径
+current_dir = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, current_dir)
+
+from rvc_inference import RVCInference
+
+# 配置日志
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# 创建Flask应用
+app = Flask(__name__,
+            static_folder='static',
+            template_folder='templates')
+CORS(app)
+
+# 配置
+app.config['UPLOAD_FOLDER'] = os.path.join(current_dir, 'uploads')
+app.config['OUTPUT_FOLDER'] = os.path.join(current_dir, 'outputs')
+app.config['MODELS_FOLDER'] = os.path.join(current_dir, 'models')
+app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024 * 1024  # 1GB限制（RVC模型.pth可能达上百MB）
+
+# 分片落盘目录：崩溃恢复用
+PARTS_DIR = os.path.join(app.config['OUTPUT_FOLDER'], '.parts')
+os.makedirs(PARTS_DIR, exist_ok=True)
+
+# 允许的音频格式
+ALLOWED_EXTENSIONS = {'wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac'}
+
+# 确保目录存在
+os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
+os.makedirs(app.config['MODELS_FOLDER'], exist_ok=True)
+
+# 文件清理配置
+FILE_RETENTION_HOURS = 24  # 文件保留时间（小时）
+
+
+def cleanup_old_files(folder, hours=FILE_RETENTION_HOURS):
+    """清理指定目录中超过保留时间的文件"""
+    try:
+        cutoff_time = time.time() - hours * 3600
+        for f in os.listdir(folder):
+            filepath = os.path.join(folder, f)
+            if os.path.isfile(filepath):
+                if os.path.getmtime(filepath) < cutoff_time:
+                    os.remove(filepath)
+                    logger.info(f"已清理过期文件: {filepath}")
+    except Exception as e:
+        logger.error(f"清理文件失败: {str(e)}")
+
+
+# 初始化RVC推理器
+inference = RVCInference(models_dir=app.config['MODELS_FOLDER'])
+
+
+def allowed_file(filename):
+    """检查文件是否允许上传"""
+    return '.' in filename and \
+           filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def safe_model_filename(filename):
+    """清理模型文件名，同时保留中文等非 ASCII 字符。
+
+    werkzeug.secure_filename('中文模型.pth') 会返回 'pth'，扩展名也一起丢失；
+    文件虽然保存成功，list_models() 的 *.pth 却永远扫不到。模型名只用于
+    models 目录内的普通文件，因此这里去掉路径与控制字符即可，不做 ASCII 转写。
+    """
+    name = os.path.basename(str(filename or '').replace('\\', '/')).strip()
+    name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', '_', name)
+    if not name.lower().endswith('.pth'):
+        raise ValueError('只支持 .pth 格式的模型文件')
+    stem = name[:-4].strip(' .')
+    if not stem or stem in ('.', '..'):
+        stem = 'model_' + uuid.uuid4().hex[:8]
+    # 给扩展名和文件系统编码留出余量。
+    return stem[:160] + '.pth'
+
+
+def model_path_for_name(model_name):
+    """把接口中的模型名解析为 models 内的 .pth 路径，拒绝路径穿越。"""
+    name = str(model_name or '')
+    if not name or name in ('.', '..') or '/' in name or '\\' in name or '\x00' in name:
+        raise ValueError('无效的模型名称')
+    path = os.path.abspath(os.path.join(app.config['MODELS_FOLDER'], name + '.pth'))
+    root = os.path.abspath(app.config['MODELS_FOLDER'])
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError('无效的模型名称')
+    return path
+
+
+def repair_legacy_model_names():
+    """恢复旧版本用 secure_filename 上传后丢失扩展名的模型。"""
+    folder = app.config['MODELS_FOLDER']
+    for filename in os.listdir(folder):
+        src = os.path.join(folder, filename)
+        if not os.path.isfile(src) or '.' in filename:
+            continue
+        # 避免把 README 等小文件误认成模型；旧版错误命名的 pth 通常至少数 MB。
+        if os.path.getsize(src) < 1024 * 1024:
+            continue
+        base = filename if filename.lower() != 'pth' else 'model'
+        candidate = base + '.pth'
+        counter = 2
+        while os.path.exists(os.path.join(folder, candidate)):
+            candidate = '%s_%d.pth' % (base, counter)
+            counter += 1
+        try:
+            os.rename(src, os.path.join(folder, candidate))
+            logger.info('恢复旧版模型文件名: %s -> %s', filename, candidate)
+        except OSError as exc:
+            logger.warning('恢复旧版模型文件名失败: %s', exc)
+
+
+# ==================== 异步任务管理 ====================
+
+TASKS = {}           # task_id -> task dict
+TASKS_LOCK = threading.Lock()
+
+STAGE_QUEUED = '排队中'
+STAGE_LOADING = '加载模型'
+STAGE_CONVERTING = '转换中'
+STAGE_DONE = '完成'
+STAGE_FAILED = '失败'
+STAGE_PARTIAL = '部分完成'
+
+
+def create_task(**fields):
+    task_id = uuid.uuid4().hex
+    task = {
+        'id': task_id,
+        'status': 'pending',   # pending / running / done / failed / partial
+        'stage': STAGE_QUEUED,
+        'progress': 0,         # 0~100
+        'message': '',
+        'error': '',
+        'output_file': None,
+        'download_url': None,
+        'created_at': datetime.now().isoformat(timespec='seconds'),
+        'finished_at': None,
+    }
+    task.update(fields)
+    with TASKS_LOCK:
+        TASKS[task_id] = task
+    return task
+
+
+def update_task(task_id, **fields):
+    with TASKS_LOCK:
+        task = TASKS.get(task_id)
+        if task is None:
+            return
+        task.update(fields)
+
+
+def get_task(task_id):
+    with TASKS_LOCK:
+        task = TASKS.get(task_id)
+        if task is None:
+            return None
+        # 返回副本，避免竞态
+        return dict(task)
+
+
+# 历史记录仅保存元数据，删除时连同真实输入/输出音频一起删除。
+HISTORY_FILE = os.path.join(current_dir, '.state', 'history.json')
+HISTORY_LIMIT = 100
+HISTORY_LOCK = threading.Lock()
+
+
+def read_history():
+    with HISTORY_LOCK:
+        try:
+            with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except (OSError, ValueError):
+            return []
+
+
+def remove_audio_file(path, folder):
+    """删除指定目录内的普通文件，防止历史数据造成路径穿越。"""
+    ok, _, _ = purge_file(path, folder)
+    return ok
+
+
+def purge_file(path, folder, fallback_name=None):
+    """删除文件并**回读磁盘确认**。
+
+    只相信 os.remove 不抛异常是不够的：proot / FUSE / 部分安卓存储驱动下
+    删除可能"成功返回但文件仍在"，用户看到的后果就是删了不释放空间。
+    返回 (是否已确认删除, 释放字节数, 残留路径或 None)。
+
+    fallback_name 用于老记录：早期版本写历史时 output_path 可能为 None，
+    只有 output_file 名字，靠名字回拼路径才不会漏删。
+    """
+    if not path and fallback_name:
+        path = os.path.join(folder, os.path.basename(fallback_name))
+    if not path:
+        return False, 0, None
+    path = os.path.abspath(path)
+    root = os.path.abspath(folder)
+    try:
+        if os.path.commonpath([root, path]) != root or not os.path.isfile(path):
+            return False, 0, None
+        size = os.path.getsize(path)
+    except (OSError, ValueError):
+        return False, 0, None
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    # 回读确认：不存在的才算删掉，否则如实报告残留
+    if os.path.exists(path):
+        return False, 0, path
+    return True, size, None
+
+
+def trim_history(items):
+    """最多保留 100 条，超出即删除最旧记录与对应的真实音频。"""
+    removed = []
+    while len(items) > HISTORY_LIMIT:
+        old = items.pop()
+        remove_audio_file(old.get('output_path'), app.config['OUTPUT_FOLDER'])
+        remove_audio_file(old.get('input_path'), app.config['UPLOAD_FOLDER'])
+        removed.append(old.get('id'))
+    return removed
+
+
+def write_history(items):
+    with HISTORY_LOCK:
+        trim_history(items)
+        os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
+        temp = HISTORY_FILE + '.tmp'
+        with open(temp, 'w', encoding='utf-8') as f:
+            json.dump(items, f, ensure_ascii=False)
+        os.replace(temp, HISTORY_FILE)
+
+
+def record_task_history(task):
+    """在任务终态落历史；即使转换失败也记录，方便定位。"""
+    path = task.get('output_path') or ''
+    exists = bool(path and os.path.isfile(path))
+    item = {
+        'id': task['id'],
+        'created_at': task.get('created_at'),
+        'finished_at': task.get('finished_at'),
+        'model': os.path.basename(task.get('model_path') or '').removesuffix('.pth'),
+        'input_name': os.path.basename(task.get('input_path') or ''),
+        'input_path': task.get('input_path'),
+        'output_file': task.get('output_file') if exists else None,
+        'output_path': path if exists else None,
+        'params': task.get('params') or {},
+        'status': task.get('status'),
+        'size': os.path.getsize(path) if exists else 0,
+    }
+    items = read_history()
+    items = [old for old in items if old.get('id') != item['id']]
+    items.insert(0, item)
+    write_history(items)
+
+
+def merge_segments(parts_dir, output_path):
+    """把分片 WAV 顺序合并为一个完整 WAV。返回是否成功。"""
+    seg_files = sorted(
+        [f for f in os.listdir(parts_dir) if re.match(r'^seg_\d+\.wav$', f)],
+        key=lambda f: int(re.search(r'\d+', f).group())
+    )
+    if not seg_files:
+        return False
+    sample_rates = set()
+    chunks = []
+    for fn in seg_files:
+        sr, data = wavfile.read(os.path.join(parts_dir, fn))
+        sample_rates.add(sr)
+        chunks.append(data)
+    if len(sample_rates) != 1 or not chunks:
+        return False
+    merged = np.concatenate(chunks, axis=0)
+    wavfile.write(output_path, sample_rates.pop(), merged)
+    return True
+
+
+def recover_parts_for_task(task_id):
+    """任务失败/崩溃后，尝试用已落盘分片合并出部分结果，返回输出文件名。"""
+    parts_dir = os.path.join(PARTS_DIR, task_id)
+    if not os.path.isdir(parts_dir):
+        return None
+    seg_files = [f for f in os.listdir(parts_dir) if re.match(r'^seg_\d+\.wav$', f)]
+    if not seg_files:
+        return None
+    partial_name = f"partial_{task_id}.wav"
+    partial_path = os.path.join(app.config['OUTPUT_FOLDER'], partial_name)
+    if merge_segments(parts_dir, partial_path):
+        # 合并成功，清理分片目录
+        for f in os.listdir(parts_dir):
+            try:
+                os.remove(os.path.join(parts_dir, f))
+            except OSError:
+                pass
+        try:
+            os.rmdir(parts_dir)
+        except OSError:
+            pass
+        return partial_name
+    return None
+
+
+def cleanup_parts(task_id):
+    """任务正常完成，清理分片目录。"""
+    parts_dir = os.path.join(PARTS_DIR, task_id)
+    if not os.path.isdir(parts_dir):
+        return
+    for f in os.listdir(parts_dir):
+        try:
+            os.remove(os.path.join(parts_dir, f))
+        except OSError:
+            pass
+    try:
+        os.rmdir(parts_dir)
+    except OSError:
+        pass
+
+
+# ==================== 路由 ====================
+
+@app.route('/')
+def index():
+    """健康检查 / 根路径。
+
+    APK 使用原生界面，未打包 templates/ 与 static/，
+    因此这里不再渲染模板，直接返回服务状态 JSON，便于排查后端是否真的活着。
+    """
+    return jsonify({
+        'ok': True,
+        'service': 'RVC-Android backend',
+        'models': len(inference.list_models()),
+        'ui': 'android-native',
+    })
+
+
+@app.route('/api/models', methods=['GET'])
+def list_models():
+    """获取所有可用模型"""
+    try:
+        repair_legacy_model_names()
+        models = inference.list_models()
+        models.sort(key=lambda item: item['name'].casefold())
+        return jsonify({
+            'success': True,
+            'models': models
+        })
+    except Exception as e:
+        logger.error(f"获取模型列表失败: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+
+@app.route('/api/models/<model_name>', methods=['DELETE'])
+def delete_model(model_name):
+    """删除模型及其配套索引；正在运行的任务仍持有原文件时拒绝删除。"""
+    try:
+        path = model_path_for_name(model_name)
+        if not os.path.isfile(path):
+            return jsonify({'success': False, 'error': '模型不存在'}), 404
+        with TASKS_LOCK:
+            running = any(t.get('status') in ('pending', 'running') and
+                          t.get('model_path') == path for t in TASKS.values())
+        if running:
+            return jsonify({'success': False, 'error': '该模型正在转换，请等待任务完成'}), 409
+        indexes = sorted(Path(app.config['MODELS_FOLDER']).glob(model_name + '*.index'))
+        os.remove(path)
+        deleted = [os.path.basename(path)]
+        for idx in indexes:
+            try:
+                os.remove(str(idx))
+                deleted.append(idx.name)
+            except OSError:
+                pass
+        # 清除当前模型缓存，防止下一次转换加载已不存在的文件。
+        if inference.current_model_path == path:
+            inference.current_model_path = None
+            inference.net_g = None
+            inference.pipeline = None
+            inference.cpt = None
+        return jsonify({'success': True, 'deleted': deleted})
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 400
+    except Exception as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 500
+
+
+@app.route('/api/models/<model_name>/index', methods=['POST'])
+def upload_index(model_name):
+    """给指定模型上传配套索引；同一模型只保留一份，保证 glob 命中它。"""
+    try:
+        model_path = model_path_for_name(model_name)
+        if not os.path.isfile(model_path):
+            return jsonify({'success': False, 'error': '请先导入该模型的 .pth 文件'}), 404
+        file = request.files.get('index')
+        if file is None or not file.filename:
+            return jsonify({'success': False, 'error': '请选择 .index 文件'}), 400
+        if not file.filename.lower().endswith('.index'):
+            return jsonify({'success': False, 'error': '只支持 .index 格式的索引文件'}), 400
+        dest = os.path.join(app.config['MODELS_FOLDER'], model_name + '.index')
+        temp = dest + '.uploading'
+        file.save(temp)
+        if os.path.getsize(temp) < 16:
+            os.remove(temp)
+            return jsonify({'success': False, 'error': '索引文件内容为空或已损坏'}), 400
+        for old in Path(app.config['MODELS_FOLDER']).glob(model_name + '*.index'):
+            if os.path.abspath(str(old)) != os.path.abspath(dest):
+                os.remove(str(old))
+        os.replace(temp, dest)
+        return jsonify({'success': True, 'index_file': os.path.basename(dest), 'linked': True})
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 400
+    except Exception as exc:
+        logger.exception('索引上传失败')
+        return jsonify({'success': False, 'error': str(exc)}), 500
+
+
+@app.route('/api/models/upload', methods=['POST'])
+def upload_model():
+    """上传模型文件"""
+    try:
+        if 'model' not in request.files:
+            return jsonify({
+                'success': False,
+                'error': '没有上传模型文件'
+            }), 400
+
+        file = request.files['model']
+        if file.filename == '':
+            return jsonify({
+                'success': False,
+                'error': '未选择文件'
+            }), 400
+
+        if not file.filename.lower().endswith('.pth'):
+            return jsonify({
+                'success': False,
+                'error': '只支持.pth格式的模型文件'
+            }), 400
+
+        # 保留中文模型名；secure_filename 会把“中文.pth”错误地变成无扩展名文件。
+        filename = safe_model_filename(file.filename)
+        filepath = os.path.join(app.config['MODELS_FOLDER'], filename)
+        file.save(filepath)
+
+        # 获取模型信息
+        model_info = inference.get_model_info(filepath)
+
+        logger.info(f"模型上传成功: {filename}")
+        return jsonify({
+            'success': True,
+            'message': '模型上传成功',
+            'model': {
+                'name': filename.rsplit('.', 1)[0],
+                'path': filepath,
+                'info': model_info
+            }
+        })
+
+    except Exception as e:
+        logger.error(f"模型上传失败: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+
+@app.route('/api/models/<model_name>/info', methods=['GET'])
+def get_model_info(model_name):
+    """获取模型详细信息"""
+    try:
+        try:
+            model_path = model_path_for_name(model_name)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        if not os.path.exists(model_path):
+            return jsonify({
+                'success': False,
+                'error': f'模型不存在: {model_name}'
+            }), 404
+
+        model_info = inference.get_model_info(model_path)
+        index_files = list(Path(app.config['MODELS_FOLDER']).glob(model_name + '*.index'))
+
+        return jsonify({
+            'success': True,
+            'model': {
+                'name': model_name,
+                'info': model_info,
+                'has_index': bool(index_files),
+                'index_file': index_files[0].name if index_files else None,
+            }
+        })
+
+    except Exception as e:
+        logger.error(f"获取模型信息失败: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+
+@app.route('/api/convert', methods=['POST'])
+def convert_audio():
+    """提交异步转换任务，立即返回 task_id。实际转换在后台线程执行。"""
+    try:
+        # 检查音频文件
+        if 'audio' not in request.files:
+            return jsonify({
+                'success': False,
+                'error': '没有上传音频文件'
+            }), 400
+
+        audio_file = request.files['audio']
+        if audio_file.filename == '':
+            return jsonify({
+                'success': False,
+                'error': '未选择音频文件'
+            }), 400
+
+        if not allowed_file(audio_file.filename):
+            return jsonify({
+                'success': False,
+                'error': f'不支持的音频格式，支持: {", ".join(ALLOWED_EXTENSIONS)}'
+            }), 400
+
+        # 获取参数并验证范围
+        model_name = request.form.get('model', '')
+
+        try:
+            f0_up_key = int(request.form.get('key', 0))
+            if f0_up_key < -12 or f0_up_key > 12:
+                return jsonify({'success': False, 'error': '变调参数必须在-12到12之间'}), 400
+        except ValueError:
+            return jsonify({'success': False, 'error': '无效的变调参数'}), 400
+
+        f0_method = request.form.get('method', 'harvest')
+        if f0_method not in ['harvest', 'pm', 'crepe']:
+            return jsonify({'success': False, 'error': '无效的音高提取方法'}), 400
+
+        try:
+            index_rate = float(request.form.get('index_rate', 0.55))
+            if index_rate < 0 or index_rate > 1:
+                return jsonify({'success': False, 'error': '索引匹配率必须在0到1之间'}), 400
+        except ValueError:
+            return jsonify({'success': False, 'error': '无效的索引匹配率'}), 400
+
+        try:
+            filter_radius = int(request.form.get('filter_radius', 3))
+            if filter_radius < 0 or filter_radius > 7:
+                return jsonify({'success': False, 'error': '滤波半径必须在0到7之间'}), 400
+        except ValueError:
+            return jsonify({'success': False, 'error': '无效的滤波半径'}), 400
+
+        try:
+            rms_mix_rate = float(request.form.get('rms_mix_rate', 1.0))
+            if rms_mix_rate < 0 or rms_mix_rate > 1:
+                return jsonify({'success': False, 'error': 'RMS混合率必须在0到1之间'}), 400
+        except ValueError:
+            return jsonify({'success': False, 'error': '无效的RMS混合率'}), 400
+
+        try:
+            protect = float(request.form.get('protect', 0.33))
+            if protect < 0 or protect > 0.5:
+                return jsonify({'success': False, 'error': '保护参数必须在0到0.5之间'}), 400
+        except ValueError:
+            return jsonify({'success': False, 'error': '无效的保护参数'}), 400
+
+        if not model_name:
+            return jsonify({
+                'success': False,
+                'error': '未选择模型'
+            }), 400
+
+        # 查找模型文件（模型名允许中文，但不允许路径）
+        try:
+            model_path = model_path_for_name(model_name)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        if not os.path.exists(model_path):
+            return jsonify({
+                'success': False,
+                'error': f'模型不存在: {model_name}'
+            }), 400
+
+        # 原音频可能是中文名，不能使用会丢掉文件名的 secure_filename。
+        original_name = os.path.basename(audio_file.filename.replace('\\', '/'))
+        original_name = re.sub(r'[\x00-\x1f]', '', original_name).strip() or 'audio.wav'
+        audio_filename = original_name
+
+        # 落盘文件名必须同时满足两件事：
+        #   1. 磁盘上安全（不能有空格/方括号等，否则下载接口的 ^[\w\-\.]+$ 会拒 400）；
+        #   2. 用户能看出是哪首歌。
+        # 做法：保留原名的字母/数字/中文，其它字符统一压成下划线。
+        safe_stem = re.sub(r'[^\w\u4e00-\u9fff\-]+', '_', original_name.rsplit('.', 1)[0]).strip('_')
+        if not safe_stem:
+            safe_stem = 'audio'
+        safe_ext = original_name.rsplit('.', 1)[-1].lower() if '.' in original_name else 'wav'
+
+        unique_filename = f"{uuid.uuid4().hex[:8]}_{safe_stem}.{safe_ext}"
+        input_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
+        audio_file.save(input_path)
+
+        # 输出文件名沿用同一套清洗规则，保证 /api/download/<name> 的校验能通过。
+        output_filename = f"converted_{uuid.uuid4().hex[:8]}_{safe_stem}.wav"
+        output_path = os.path.join(app.config['OUTPUT_FOLDER'], output_filename)
+
+        # 查找索引文件
+        index_path = ""
+        index_files = list(Path(app.config['MODELS_FOLDER']).glob(f"{model_name}*.index"))
+        if index_files:
+            index_path = str(index_files[0])
+
+        # 转换成功后是否顺手删掉输入副本：原声副本是纯中转文件，
+        # 留着只会白占空间（用户反馈原声目录堆到 347MB 就是这么来的）。
+        auto_delete_input = request.form.get('auto_delete_input', '0') in ('1', 'true', 'True')
+
+        # 创建任务，后台线程执行
+        task = create_task(
+            auto_delete_input=auto_delete_input,
+            input_path=input_path,
+            model_path=model_path,
+            index_path=index_path,
+            output_path=output_path,
+            output_filename=output_filename,
+            params={
+                'f0_up_key': f0_up_key,
+                'f0_method': f0_method,
+                'index_rate': index_rate,
+                'filter_radius': filter_radius,
+                'rms_mix_rate': rms_mix_rate,
+                'protect': protect,
+            },
+        )
+
+        worker = threading.Thread(
+            target=_convert_worker,
+            args=(task['id'], input_path, model_path, index_path, output_path, output_filename,
+                  f0_up_key, f0_method, index_rate, filter_radius, rms_mix_rate, protect),
+            daemon=True,
+        )
+        worker.start()
+
+        logger.info(f"转换任务已提交: task_id={task['id']}, model={model_name}, audio={audio_filename}")
+        return jsonify({
+            'success': True,
+            'task_id': task['id'],
+            'message': '转换任务已提交，请轮询 /api/task/<task_id> 获取进度'
+        })
+
+    except Exception as e:
+        logger.error(f"提交转换任务失败: {str(e)}")
+        traceback.print_exc()
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+
+def _convert_worker(task_id, input_path, model_path, index_path, output_path,
+                    output_filename, f0_up_key, f0_method, index_rate,
+                    filter_radius, rms_mix_rate, protect):
+    """后台转换线程：加载模型 → 分片落盘转换 → 收尾合并。"""
+    seg_counter = [0]
+    seg_lock = threading.Lock()
+    parts_dir = os.path.join(PARTS_DIR, task_id)
+    os.makedirs(parts_dir, exist_ok=True)
+
+    def segment_callback(seg):
+        """每推理完一段立即落盘分片 WAV（崩溃不丢已完成部分）。"""
+        with seg_lock:
+            seg_counter[0] += 1
+            idx = seg_counter[0]
+        tgt_sr = getattr(inference, 'tgt_sr', None) or 16000
+        part_path = os.path.join(parts_dir, f"seg_{idx}.wav")
+        wavfile.write(part_path, tgt_sr, seg)
+        # 进度估算：按音频时长估算总段数，每段约 30 秒音频
+        try:
+            import librosa
+            dur = librosa.get_duration(filename=input_path)
+            est_total = max(1, int(dur / 30))
+            pct = min(95.0, int(idx / est_total * 100))
+        except Exception:
+            pct = min(95.0, idx * 5)
+        update_task(
+            task_id,
+            stage=STAGE_CONVERTING,
+            progress=pct,
+            message=f"已处理 {idx} 段",
+        )
+
+    try:
+        update_task(task_id, status='running', stage=STAGE_LOADING, progress=2,
+                    message='正在加载模型')
+
+        # 加载模型（如果需要或切换了模型）
+        if inference.current_model_path != model_path or inference.net_g is None:
+            inference.load_model(model_path)
+
+        update_task(task_id, stage=STAGE_CONVERTING, progress=5, message='模型加载完成，开始转换')
+
+        logger.info(f"开始转换: task_id={task_id}, {input_path} -> {output_filename}")
+        success = inference.convert(
+            input_path=input_path,
+            output_path=output_path,
+            f0_up_key=f0_up_key,
+            f0_method=f0_method,
+            index_path=index_path,
+            index_rate=index_rate,
+            filter_radius=filter_radius,
+            rms_mix_rate=rms_mix_rate,
+            protect=protect,
+            segment_callback=segment_callback,
+        )
+
+        if success:
+            if os.path.exists(output_path):
+                cleanup_parts(task_id)
+                update_task(
+                    task_id,
+                    status='done',
+                    stage=STAGE_DONE,
+                    progress=100,
+                    message='转换完成',
+                    output_file=output_filename,
+                    download_url=f'/api/download/{output_filename}',
+                    finished_at=datetime.now().isoformat(timespec='seconds'),
+                )
+                logger.info(f"转换完成: task_id={task_id}, output={output_filename}")
+                record_task_history(get_task(task_id))
+            else:
+                # convert 返回成功但最终文件缺失：尝试用分片合并兜底
+                partial = recover_parts_for_task(task_id)
+                if partial:
+                    update_task(
+                        task_id,
+                        status='partial',
+                        stage=STAGE_PARTIAL,
+                        progress=90,
+                        message='最终文件异常，已用分片合并出部分结果',
+                        output_file=partial,
+                        output_path=os.path.join(app.config['OUTPUT_FOLDER'], partial),
+                        download_url=f'/api/download/{partial}',
+                        finished_at=datetime.now().isoformat(timespec='seconds'),
+                    )
+                else:
+                    raise RuntimeError("转换完成但输出文件缺失且无可用分片")
+                record_task_history(get_task(task_id))
+        else:
+            # 转换失败：尝试抢救已落盘分片
+            partial = recover_parts_for_task(task_id)
+            if partial:
+                update_task(
+                    task_id,
+                    status='partial',
+                    stage=STAGE_PARTIAL,
+                    progress=90,
+                    message='转换失败，已保留已完成的部分音频',
+                    error='转换过程出错，已抢救已完成部分',
+                    output_file=partial,
+                    output_path=os.path.join(app.config['OUTPUT_FOLDER'], partial),
+                    download_url=f'/api/download/{partial}',
+                    finished_at=datetime.now().isoformat(timespec='seconds'),
+                )
+            else:
+                update_task(
+                    task_id,
+                    status='failed',
+                    stage=STAGE_FAILED,
+                    error='转换失败',
+                    finished_at=datetime.now().isoformat(timespec='seconds'),
+                )
+    except Exception as e:
+        logger.error(f"转换任务异常: task_id={task_id}, {str(e)}")
+        traceback.print_exc()
+        partial = recover_parts_for_task(task_id)
+        if partial:
+            update_task(
+                task_id,
+                status='partial',
+                stage=STAGE_PARTIAL,
+                progress=90,
+                message='转换异常，已保留已完成的部分音频',
+                error=str(e),
+                output_file=partial,
+                output_path=os.path.join(app.config['OUTPUT_FOLDER'], partial),
+                download_url=f'/api/download/{partial}',
+                finished_at=datetime.now().isoformat(timespec='seconds'),
+            )
+        else:
+            update_task(
+                task_id,
+                status='failed',
+                stage=STAGE_FAILED,
+                error=str(e),
+                finished_at=datetime.now().isoformat(timespec='seconds'),
+            )
+    finally:
+        final = get_task(task_id)
+        if final and final.get('status') in ('done', 'partial', 'failed'):
+            # 先写历史（历史里要留 input_name，用户才认得出用了哪段音频），
+            # 再按开关删输入副本；历史里的 input_path 随即指向已删文件，
+            # 后续 purge_file 找不到文件也不会误报残留。
+            record_task_history(final)
+            if final.get('status') in ('done', 'partial') and final.get('auto_delete_input'):
+                ok, size, _left = purge_file(input_path, app.config['UPLOAD_FOLDER'])
+                if ok:
+                    logger.info(f"已自动删除输入副本 {os.path.basename(input_path)}，释放 {size} 字节")
+
+
+@app.route('/api/task/<task_id>', methods=['GET'])
+def get_task_status(task_id):
+    """轮询任务状态：阶段、进度、结果、错误"""
+    task = get_task(task_id)
+    if task is None:
+        return jsonify({
+            'success': False,
+            'error': '任务不存在'
+        }), 404
+    return jsonify({
+        'success': True,
+        'task': task
+    })
+
+
+@app.route('/api/history', methods=['GET'])
+def history_list():
+    items = read_history()
+    # 仅向前端暴露公开文件名字段，内部路径不暴露。
+    return jsonify({'success': True, 'history': items, 'limit': HISTORY_LIMIT})
+
+
+@app.route('/api/history/<task_id>', methods=['DELETE'])
+def history_delete(task_id):
+    if not re.match(r'^[0-9a-f]{32}$', task_id):
+        return jsonify({'success': False, 'error': '无效的历史记录'}), 400
+    with TASKS_LOCK:
+        running = any(t.get('id') == task_id and t.get('status') in ('pending', 'running')
+                      for t in TASKS.values())
+    if running:
+        return jsonify({'success': False, 'error': '任务正在运行，不能删除'}), 409
+    items = read_history()
+    item = next((x for x in items if x.get('id') == task_id), None)
+    if item is None:
+        return jsonify({'success': False, 'error': '历史记录不存在'}), 404
+    deleted, freed, stuck = [], 0, []
+    for label, key, name_key, folder in (
+            ('output', 'output_path', 'output_file', app.config['OUTPUT_FOLDER']),
+            ('input', 'input_path', 'input_name', app.config['UPLOAD_FOLDER'])):
+        ok, size, left = purge_file(item.get(key), folder, item.get(name_key))
+        if ok:
+            deleted.append(label)
+            freed += size
+        elif left:
+            stuck.append(left)
+    if stuck:
+        # 文件仍在磁盘上，就不能把记录删掉 —— 否则用户再也找不到它，空间却一直占着
+        return jsonify({'success': False,
+                        'error': '文件删除失败，仍占用磁盘：' + '、'.join(os.path.basename(x) for x in stuck),
+                        'freed': freed, 'stuck': stuck}), 500
+    write_history([x for x in items if x.get('id') != task_id])
+    return jsonify({'success': True, 'deleted': deleted, 'freed': freed})
+
+
+@app.route('/api/storage/orphans', methods=['GET', 'DELETE'])
+def storage_orphans():
+    """列出/清理"孤儿"成品：不在历史记录里、也不属于运行中任务的输出文件。
+
+    用户删光历史后仍看到"作品 N 个"，就是这些文件 —— 早期版本写历史时
+    漏了 output_path，删记录时删不到真实文件，于是文件留在磁盘上无人认领。
+    """
+    items = read_history()
+    keep = set()
+    for it in items:
+        for key in ('output_path', 'input_path'):
+            v = it.get(key)
+            if v:
+                keep.add(os.path.abspath(v))
+        # 老记录只有文件名，按名字保留
+        for key in ('output_file', 'input_name'):
+            v = it.get(key)
+            if v:
+                keep.add(os.path.basename(v))
+    with TASKS_LOCK:
+        for t in TASKS.values():
+            if t.get('status') in ('pending', 'running'):
+                for key in ('output_path', 'input_path'):
+                    v = t.get(key)
+                    if v:
+                        keep.add(os.path.abspath(v))
+                for key in ('output_file', 'output_filename'):
+                    v = t.get(key)
+                    if v:
+                        keep.add(os.path.basename(v))
+
+    def is_orphan(base, name):
+        if name.startswith('.'):
+            return False
+        full = os.path.abspath(os.path.join(base, name))
+        return full not in keep and name not in keep
+
+    folder = app.config['OUTPUT_FOLDER']
+    found = []
+    try:
+        for name in sorted(os.listdir(folder)):
+            path = os.path.join(folder, name)
+            if not os.path.isfile(path):
+                continue
+            if not is_orphan(folder, name):
+                continue
+            found.append({'name': name, 'bytes': os.path.getsize(path)})
+    except OSError:
+        pass
+
+    if request.method == 'GET':
+        return jsonify({'success': True, 'orphans': found,
+                        'bytes': sum(x['bytes'] for x in found)})
+
+    deleted, freed, stuck = [], 0, []
+    for entry in found:
+        ok, size, left = purge_file(os.path.join(folder, entry['name']), folder)
+        if ok:
+            deleted.append(entry['name'])
+            freed += size
+        elif left:
+            stuck.append(entry['name'])
+    if stuck:
+        return jsonify({'success': False,
+                        'error': '部分文件删除失败：' + '、'.join(stuck),
+                        'deleted': deleted, 'freed': freed, 'stuck': stuck}), 500
+    logger.info(f"清理孤儿成品: {len(deleted)} 个, 释放 {freed} 字节")
+    return jsonify({'success': True, 'deleted': deleted, 'freed': freed})
+
+
+@app.route('/api/audio-files', methods=['GET', 'DELETE'])
+def audio_files():
+    """列出或清理原始音频；运行中任务的文件受保护。"""
+    with TASKS_LOCK:
+        busy = {t.get('input_path') for t in TASKS.values()
+                if t.get('status') in ('pending', 'running')}
+    if request.method == 'GET':
+        files = []
+        for name in os.listdir(app.config['UPLOAD_FOLDER']):
+            path = os.path.join(app.config['UPLOAD_FOLDER'], name)
+            if not os.path.isfile(path):
+                continue
+            # 只列真正的音频：模型/索引上传时会临时经过 uploads/ 目录，
+            # 不过滤就会把 .pth/.index 也当成"已导入音频"显示出来。
+            if not allowed_file(name):
+                continue
+            files.append({'name': name, 'size': os.path.getsize(path),
+                          'modified': datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec='seconds'),
+                          'busy': path in busy})
+        files.sort(key=lambda x: x['modified'], reverse=True)
+        return jsonify({'success': True, 'files': files})
+    if request.is_json:
+        name = request.json.get('name')
+    else:
+        name = None
+    targets = ([name] if name else os.listdir(app.config['UPLOAD_FOLDER']))
+    deleted, skipped, stuck = [], [], []
+    freed = 0
+    for filename in targets:
+        path = os.path.abspath(os.path.join(app.config['UPLOAD_FOLDER'], str(filename)))
+        try:
+            if os.path.commonpath([os.path.abspath(app.config['UPLOAD_FOLDER']), path]) != os.path.abspath(app.config['UPLOAD_FOLDER']):
+                continue
+        except ValueError:
+            continue
+        if path in busy:
+            skipped.append(os.path.basename(path))
+            continue
+        if os.path.isfile(path) and allowed_file(os.path.basename(path)):
+            ok, size, left = purge_file(path, app.config['UPLOAD_FOLDER'])
+            if ok:
+                deleted.append(os.path.basename(path))
+                freed += size
+            elif left:
+                stuck.append(os.path.basename(path))
+    if stuck:
+        return jsonify({'success': False,
+                        'error': '文件删除失败，仍占用磁盘：' + '、'.join(stuck),
+                        'deleted': deleted, 'skipped': skipped,
+                        'freed': freed, 'stuck': stuck}), 500
+    return jsonify({'success': True, 'deleted': deleted, 'skipped': skipped, 'freed': freed})
+
+
+def _dir_usage(folder):
+    """递归统计目录占用，返回 (音频字节, 音频个数, 其它字节, 其它个数)。
+
+    必须递归：outputs/.parts 下还留着未合并的分片，只扫一层会漏算，
+    用户看到的"删完了还占空间"往往就出在这里。
+    """
+    audio_size = audio_count = other_size = other_count = 0
+    try:
+        for base, _dirs, files in os.walk(folder):
+            for name in files:
+                path = os.path.join(base, name)
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    continue
+                if name.startswith('.') or name.endswith('.part'):
+                    other_size += size
+                    other_count += 1
+                elif allowed_file(name):
+                    audio_size += size
+                    audio_count += 1
+                else:
+                    other_size += size
+                    other_count += 1
+    except OSError:
+        pass
+    return audio_size, audio_count, other_size, other_count
+
+
+@app.route('/api/storage', methods=['GET'])
+def storage_usage():
+    """报告各目录的真实磁盘占用，供界面显示"到底占了多少"。"""
+    out = {}
+    total = 0
+    for label, folder in (('uploads', app.config['UPLOAD_FOLDER']),
+                          ('outputs', app.config['OUTPUT_FOLDER'])):
+        audio_size, audio_count, other_size, other_count = _dir_usage(folder)
+        out[label] = {
+            'bytes': audio_size + other_size,
+            'count': audio_count,
+            'audio_bytes': audio_size,
+            'audio_count': audio_count,
+            'temp_bytes': other_size,
+            'temp_count': other_count,
+        }
+        total += audio_size + other_size
+    out['total'] = total
+    # 作品数量以历史记录条数为准：outputs 里的文件数会把残留分片、孤儿成品也算进去
+    out['history_count'] = len(read_history())
+    return jsonify({'success': True, 'usage': out})
+
+
+@app.route('/api/download/<filename>')
+def download_file(filename):
+    """下载转换后的音频"""
+    try:
+        # 防止路径遍历攻击
+        if '..' in filename or '/' in filename or '\\' in filename:
+            return jsonify({
+                'success': False,
+                'error': '无效的文件名'
+            }), 400
+
+        # 验证文件名格式（只允许字母数字、下划线、连字符和点）
+        if not re.match(r'^[\w\-\.]+$', filename):
+            return jsonify({
+                'success': False,
+                'error': '无效的文件名'
+            }), 400
+
+        filepath = os.path.join(app.config['OUTPUT_FOLDER'], filename)
+        # 确保文件在输出目录内
+        if not os.path.abspath(filepath).startswith(os.path.abspath(app.config['OUTPUT_FOLDER'])):
+            return jsonify({
+                'success': False,
+                'error': '无效的文件路径'
+            }), 400
+
+        if not os.path.exists(filepath):
+            return jsonify({
+                'success': False,
+                'error': '文件不存在'
+            }), 404
+
+        # 不用 send_file：它走 werkzeug 的 sendfile 系统调用，
+        # 在 proot 里该调用会被半途截断，客户端收到 "unexpected end of stream"。
+        # 改成手动分块读取并显式给出 Content-Length，行为在 proot 下稳定。
+        size = os.path.getsize(filepath)
+
+        def _iter_file(path, chunk=64 * 1024):
+            with open(path, 'rb') as fh:
+                while True:
+                    block = fh.read(chunk)
+                    if not block:
+                        break
+                    yield block
+
+        resp = Response(_iter_file(filepath), mimetype='audio/wav')
+        resp.headers['Content-Length'] = str(size)
+        resp.headers['Content-Disposition'] = f'attachment; filename="{filename}"'
+        resp.headers['Accept-Ranges'] = 'none'
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp
+
+    except Exception as e:
+        logger.error(f"下载失败: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+
+@app.route('/api/status')
+def get_status():
+    """获取服务器状态"""
+    return jsonify({
+        'success': True,
+        'status': 'running',
+        'device': inference.device,
+        'model_loaded': inference.net_g is not None,
+        'models_count': len(inference.list_models()),
+        'running_inputs': [os.path.basename(t['input_path']) for t in TASKS.values()
+                           if t.get('status') in ('pending', 'running') and t.get('input_path')],
+        'running_outputs': [os.path.basename(t['output_path']) for t in TASKS.values()
+                            if t.get('status') in ('pending', 'running') and t.get('output_path')],
+    })
+
+
+@app.errorhandler(413)
+def too_large(e):
+    """文件太大错误"""
+    return jsonify({
+        'success': False,
+        'error': '文件太大，最大支持50MB'
+    }), 413
+
+
+@app.errorhandler(404)
+def not_found(e):
+    """404错误"""
+    return jsonify({
+        'success': False,
+        'error': '资源不存在'
+    }), 404
+
+
+@app.errorhandler(500)
+def internal_error(e):
+    """500错误"""
+    return jsonify({
+        'success': False,
+        'error': '服务器内部错误'
+    }), 500
+
+
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description="RVC Web服务器")
+    parser.add_argument('--host', default='127.0.0.1', help='监听地址（默认仅本机，App 访问）')
+    parser.add_argument('--port', type=int, default=18080, help='监听端口')
+    parser.add_argument('--debug', action='store_true', help='调试模式')
+
+    args = parser.parse_args()
+
+    logger.info(f"启动RVC Web服务器: http://{args.host}:{args.port}")
+
+    # 不自动清理用户音频与作品：清理只能由用户在 App 内明确触发。
+    # 原 24 小时清理与「历史 100 条」的产品语义冲突，取消。
+
+    # 崩溃恢复：扫描上次遗留的孤儿分片目录，合并为可下载的部分结果
+    try:
+        for task_dir in os.listdir(PARTS_DIR):
+            parts_dir = os.path.join(PARTS_DIR, task_dir)
+            if not os.path.isdir(parts_dir):
+                continue
+            seg_files = [f for f in os.listdir(parts_dir) if re.match(r'^seg_\d+\.wav$', f)]
+            if not seg_files:
+                continue
+            partial_name = f"partial_{task_dir}.wav"
+            partial_path = os.path.join(app.config['OUTPUT_FOLDER'], partial_name)
+            if merge_segments(parts_dir, partial_path):
+                logger.warning(f"崩溃恢复: 已合并上次遗留分片 -> {partial_name}（task_id={task_dir}）")
+                record_task_history({
+                    'id': task_dir, 'created_at': datetime.now().isoformat(timespec='seconds'),
+                    'finished_at': datetime.now().isoformat(timespec='seconds'),
+                    'model_path': '', 'input_path': '', 'params': {}, 'status': 'partial',
+                    'output_file': partial_name, 'output_path': partial_path,
+                })
+                for f in os.listdir(parts_dir):
+                    try:
+                        os.remove(os.path.join(parts_dir, f))
+                    except OSError:
+                        pass
+                try:
+                    os.rmdir(parts_dir)
+                except OSError:
+                    pass
+    except Exception as e:
+        logger.error(f"崩溃恢复扫描失败: {str(e)}")
+
+    app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 音高提取方法：显示名 -->
+    <string-array name="f0_methods">
+        <item>Harvest（稳定）</item>
+        <item>PM（最快）</item>
+        <item>Crepe（最高质量）</item>
+    </string-array>
+
+    <!-- 音高提取方法：传给后端的值，顺序必须与 f0_methods 一致 -->
+    <string-array name="f0_method_values">
+        <item>harvest</item>
+        <item>pm</item>
+        <item>crepe</item>
+    </string-array>
+</resources>

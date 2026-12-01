@@ -1,0 +1,22 @@
+# ---- 构建产物 ----
+build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+
+# ---- 本机配置 ----
+local.properties
+
+# ---- IDE ----
+.idea/
+*.iml
+.DS_Store
+captures/
+
+# ---- Python 缓存（assets 里的后端代码会带出 __pycache__）----
+__pycache__/
+*.py[cod]

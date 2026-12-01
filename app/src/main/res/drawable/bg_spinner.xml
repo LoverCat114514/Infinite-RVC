@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#227559F2">
+    <item>
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="@color/surface_alt" />
+                    <corners android:radius="12dp" />
+                    <stroke android:width="1dp" android:color="@color/divider" />
+                </shape>
+            </item>
+            <item android:drawable="@drawable/ic_chevron_down" android:gravity="end|center_vertical" android:right="16dp" android:width="18dp" android:height="18dp" />
+        </layer-list>
+    </item>
+</ripple>
