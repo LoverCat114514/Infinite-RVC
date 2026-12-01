@@ -53,11 +53,13 @@ Infinite RVC 把 [Retrieval-based Voice Conversion](https://github.com/RVC-Proje
 ## 功能
 
 - **声音模型管理** — 导入 `.pth`，支持中文文件名；同名 `.index` 可单独上传，用于提升音色相似度
-- **完整参数** — 音高算法（Harvest / PM / Crepe）、变调、索引强度、滤波半径、音量包络、气声保护
+- **完整参数** — 音高算法（Harvest / PM / Crepe / RMVPE）、变调、索引强度、滤波半径、音量包络、气声保护
 - **参数预设** — 存一套常用组合，下次一键切回；上次用的参数自动记住
 - **作品历史** — 最近 100 次转换记录，可试听、导出到 `/sdcard/RVC/成品`、分享
 - **中断保护** — 转换中断也能拿到已完成部分（标记为"部分完成"）
-- **按需组件** — 选 PM 算法时才需要 `praat-parselmouth`。APK 内已预置编译好的 aarch64 扩展模块，点一下解压即用，不需要在手机上编译 C++（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
+- **按需组件** — 两个音高方法各需要一个额外组件，都不进首启安装流程，用到才装：
+  - **PM** 需要 `praat-parselmouth`。APK 内已预置编译好的 aarch64 扩展模块，点一下解压即用，几秒完成、全程离线，不需要在手机上编译 C++（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
+  - **RMVPE** 需要 `rmvpe.pt` 权重（约 173MB），点一下联网下载，支持断点续传，中断后再点会从断点继续
 - **磁盘管理** — 原声副本可一键清空，孤儿成品可扫描清理，实际释放字节数会告诉你
 
 ## 系统要求
@@ -142,7 +144,7 @@ Infinite-RVC/
 ## 已知限制
 
 - **只支持 arm64-v8a**。32 位设备内存和性能都不足以跑 torch 推理。
-- **rmvpe 音高算法未随包**。代码支持，但模型文件（约 180MB）需要单独下载，目前未在下拉菜单中暴露。
+- **RMVPE 需首次下载**。模型权重约 173MB，不随 APK 分发（会让安装包从 9MB 涨到 180MB，而多数人用 Harvest 就够）。首次选 RMVPE 时按提示下载，之后离线可用。
 - **首次部署依赖网络**。国内镜像站不提供 Ubuntu cloud-images，rootfs 走 `ubuntu-base` 的官方源与清华、阿里、南大、北外镜像。
 - **长音频需要耐心**。手机 CPU 上 1 分钟音频大约需要 3–8 分钟，取决于设备和参数。
 
