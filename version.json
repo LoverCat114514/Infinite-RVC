@@ -1,9 +1,9 @@
 {
-  "versionName": "0.0.6",
-  "versionCode": 6,
-  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.6/Infinite-RVC-v0.0.6.apk",
-  "sha256": "b05f2619581112aab781abb8dd6c0d35ee587c9793191c82274a717af6b043f0",
-  "size": 9193256,
+  "versionName": "0.0.7",
+  "versionCode": 7,
+  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.7/Infinite-RVC-v0.0.7.apk",
+  "sha256": "ce5eeb26fac820757e8daec0c218f49a25ce8a2d59180b89e2ac03b43d443863",
+  "size": 9213736,
   "mandatory": false,
-  "notes": "修复：安装完成后 HuBERT 权重未下载却提示环境就绪，导致转换报文件缺失。现在启动自检会检查权重文件，缺失时横幅提供单独补下载入口，无需重装环境。诊断报告新增 bootstrap 日志与推理权重状态。"
+  "notes": "修复 RMVPE 音高提取在多线程下的崩溃（Broken promise），现在会逐级降低线程数重试；新增 HuBERT ONNX 加速（可选，按模型版本下载）"
 }
