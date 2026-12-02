@@ -684,7 +684,15 @@ fi
 if is_complete_pt "$HUBERT_DST"; then
     log "hubert_base.pt 下载完成"
 else
-    log "[bootstrap] 警告: hubert_base.pt 下载失败，App 可在设置中手动补下载"
+    # 这里必须让安装失败，不能只警告。
+    #
+    # 之前只打一行警告就继续，最终 exit 0 → App 标记「环境就绪」→ 用户点转换
+    # 才炸 FileNotFoundError。apt 装完了、pip 13/13 全过、界面一切正常，
+    # 唯独最关键的权重没有，用户完全无从下手。
+    # 失败后由 App 侧的「补下载」按钮单独补，不必重跑整个 apt/pip。
+    log "[bootstrap] 错误: hubert_base.pt 下载失败 —— 这是推理必需的权重，缺了无法转换"
+    log "[bootstrap] 请在 App 内点「下载 HuBERT 权重」补齐，或检查网络后重试安装"
+    exit 1
 fi
 
 # ---- rmvpe.pt（可选）----

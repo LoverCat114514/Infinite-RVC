@@ -11,6 +11,7 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.View
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -97,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     // 依赖缺失横幅
     private lateinit var dependencyBanner: View
     private lateinit var dependencyText: TextView
+    private lateinit var btnFixDependency: Button
 
     // 公告折叠
     private lateinit var noticeHeader: View
@@ -189,6 +191,7 @@ class MainActivity : AppCompatActivity() {
         pmHintButton = findViewById(R.id.btnInstallPm)
         dependencyBanner = findViewById(R.id.dependencyBanner)
         dependencyText = findViewById(R.id.dependencyText)
+        btnFixDependency = findViewById(R.id.btnFixDependency)
         noticeHeader = findViewById(R.id.noticeHeader)
         noticeArrow = findViewById(R.id.noticeArrow)
         noticeBody = findViewById(R.id.noticeBody)
@@ -226,7 +229,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnAudioRemove).setOnClickListener { clearAudio() }
         btnAudioPlay.setOnClickListener { toggleAudioPreview() }
         pmHintButton.setOnClickListener { startInstallOptional() }
-        findViewById<View>(R.id.btnFixDependency).setOnClickListener { fixDependencies() }
+
         findViewById<View>(R.id.btnDeleteModel).setOnClickListener { confirmDeleteModel() }
         findViewById<View>(R.id.btnUploadIndex).setOnClickListener { pickIndex() }
         findViewById<View>(R.id.btnManageAudio).setOnClickListener { showAudioManager() }
@@ -943,6 +946,44 @@ class MainActivity : AppCompatActivity() {
     private fun showDependencyError(detail: String) {
         dependencyBanner.visibility = View.VISIBLE
         dependencyText.text = detail
+        // 按钮行为要按缺的东西分岔：缺权重（hubert）走补下载，几分钟；
+        // 缺 pip 模块走补齐依赖，可能十几分钟。用同一个按钮但文案不同，
+        // 否则用户看到「补齐依赖」会以为要重装整个环境而不敢点。
+        val missingWeights = OptionalPkg.missingRequired(this)
+        if (missingWeights.isNotEmpty()) {
+            btnFixDependency.text = getString(R.string.dep_fix_weight)
+            btnFixDependency.setOnClickListener { downloadMissingWeights(missingWeights) }
+        } else {
+            btnFixDependency.text = getString(R.string.dep_fix)
+            btnFixDependency.setOnClickListener { fixDependencies() }
+        }
+    }
+
+    /**
+     * 补下载推理必需的权重（目前只有 HuBERT）。
+     *
+     * 这是「环境装完了但权重没下来」的唯一合理出路：重跑 EnvManager.install()
+     * 会走完整 bootstrap（apt + pip 十几分钟），而实际上只差一个文件。
+     */
+    private fun downloadMissingWeights(pkgs: List<OptionalPkg.Pkg>) {
+        val pkg = pkgs.firstOrNull() ?: return
+        hideDependencyError()
+        setStatus(R.string.status_downloading_weight, StatusKind.BUSY)
+        OptionalPkg.install(this, pkg, object : OptionalPkg.Listener {
+            override fun onDone(success: Boolean, message: String) {
+                ui.post {
+                    if (success) {
+                        // 权重到位后重启后端，让预检重新跑一遍并清掉错误状态
+                        RvcService.restart(this@MainActivity)
+                        setStatus(R.string.status_probing, StatusKind.BUSY)
+                        waitForServer()
+                    } else {
+                        showDependencyError(message)
+                        setStatus(R.string.status_dep_error, StatusKind.ERR)
+                    }
+                }
+            }
+        })
     }
 
     private fun hideDependencyError() {

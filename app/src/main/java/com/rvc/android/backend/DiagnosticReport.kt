@@ -185,6 +185,37 @@ object DiagnosticReport {
         appendTail(sb, LogStore.optional.snapshot(), 60)
         sb.appendLine()
 
+        // bootstrap.log 必须单独带上。
+        //
+        // LogStore.install 是内存里的环形缓冲（5000 行），但 App 重启过之后
+        // 它就从空开始；而 apt/pip 的完整输出只在 bootstrap.log 里。
+        // 之前有个用户报「装完提示就绪，一转换就说 HuBERT 不存在」，
+        // 报告里安装日志只有 4 行（重启后的残余），完全看不出权重到底下没下、
+        // 下到哪一步断的 —— 恰恰是最需要的信息。
+        sb.appendLine("[bootstrap 日志 · 末 $LOG_TAIL_LINES 行]")
+        val bootLog = File(EnvPaths.logsDir(context), "bootstrap.log")
+        appendTail(sb, readTail(bootLog, 128 * 1024), LOG_TAIL_LINES)
+        sb.appendLine()
+
+        // 权重文件的实际状态：报告的价值在于"一眼看出缺什么"，
+        // 让用户去日志里翻文件大小是浪费他的时间。
+        sb.appendLine("[推理权重]")
+        val appRoot = EnvPaths.appRoot(context)
+        for ((label, rel, minBytes) in listOf(
+            Triple("hubert_base.pt", "assets/hubert/hubert_base.pt", 150_000_000L),
+            Triple("rmvpe.pt", "assets/rmvpe/rmvpe.pt", 170_000_000L),
+        )) {
+            val f = File(appRoot, rel)
+            val size = if (f.isFile) f.length() else -1L
+            val state = when {
+                size < 0 -> "缺失 ✗"
+                size < minBytes -> "不完整（$size / $minBytes 字节）✗"
+                else -> "${size / 1048576} MB ✓"
+            }
+            sb.appendLine("  $label: $state")
+        }
+        sb.appendLine()
+
         sb.appendLine(line)
         sb.appendLine("报告结束。本文件在本地生成，未上传任何服务器。")
         sb.appendLine("不含音频内容、模型权重与账号信息。")

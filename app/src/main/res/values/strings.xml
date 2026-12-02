@@ -123,6 +123,8 @@
     <string name="optional_close">关闭</string>
     <string name="dep_banner_title">推理引擎需要补齐依赖</string>
     <string name="dep_fix">补齐依赖</string>
+    <string name="dep_fix_weight">下载 HuBERT 权重</string>
+    <string name="status_downloading_weight">下载推理权重…</string>
     <string name="notice_title">使用说明 · 参数详解</string>
     <string name="notice_body">本地 RVC 推理 · 音频与模型仅在这台设备上处理\n\n变调：正值升高、负值降低，单位半音。男转女一般 +12，女转男 -12。\n\n音高算法：\n· Harvest —— 低音表现好，能捕捉气声，速度较慢，CPU 上最稳。\n· PM —— 速度最快，适合快速预览，需先安装 praat-parselmouth 组件。\n· Crepe —— 人声精度最高、细节最好，但依赖 GPU；手机纯 CPU 推理会明显更慢。\n· RMVPE —— 当前公认最稳的音高提取，对气声与噪声鲁棒，速度快于 Crepe，首次使用需下载 173MB 模型。\n推荐：追求质量选 RMVPE，嫌慢换 Harvest。\n\n索引强度：越高越像目标音色，但过高会咬字含糊。建议 0.5~0.7，吐字不清就往下调。需先为模型导入配套 .index 索引。\n\n滤波半径：越大越平滑，过大会发闷。\n\n响度包络：1.0 完全跟随原音频音量起伏，越低越平。\n\n保护辅音：保护清辅音（s、f、h）与呼吸声，防止转换中丢失或产生电音撕裂。注意数值越小保护越强——0.33 起步；口水声、齿音过重或电音感明显就调到 0.25 或 0.2 加强保护；觉得咬字含糊就调到 0.4~0.45；0.5 相当于关闭保护。\n\n常见问题：转换慢属正常，取决于音频长度；模型与配套索引需自行准备；成品可在「作品」页导出到 /sdcard/RVC/成品。</string>
     <string name="params_presets">预设</string>

@@ -51,6 +51,7 @@ class RvcService : Service() {
         private const val MAX_CRASH_RESTART = 3
 
         private const val PREFLIGHT_BAD = "PREFLIGHT_BAD "
+        private const val PREFLIGHT_WEIGHT = "PREFLIGHT_WEIGHT "
         private const val PREFLIGHT_SUMMARY = "PREFLIGHT_SUMMARY"
 
         /**
@@ -62,7 +63,21 @@ class RvcService : Service() {
          *    也会把类型和消息带出来；
          *  - 始终 exit 0，退出码在这个场景没有信息量。
          */
+        /**
+         * 启动前自检。
+         *
+         * 两部分：Python 模块能不能 import，以及**推理必需的权重文件在不在**。
+         *
+         * 只查模块是不够的 —— 权重是 bootstrap 联网下载的，apt/pip 全装好了、
+         * 模块 13/13 全通过，但 hubert_base.pt 没下下来，后端照样能启动，
+         * 界面显示「环境就绪」，用户点转换才炸出一个 FileNotFoundError。
+         * 这个错误本来可以在启动时就拦住，并用一句人话告诉用户去补下载。
+         *
+         * 权重按「文件存在 + 尺寸达标」判断：与 OptionalPkg / bootstrap 的
+         * 判据保持一致，避免三处标准不一。
+         */
         private val PREFLIGHT_SCRIPT = """
+import os
 import sys
 
 MODULES = [
@@ -82,7 +97,30 @@ for name in MODULES:
     else:
         print("PREFLIGHT_OK %s" % name)
 
-print("PREFLIGHT_SUMMARY bad=%d total=%d" % (len(bad), len(MODULES)))
+# 权重文件：大小下限与 bootstrap.sh / OptionalPkg.kt 保持一致
+WEIGHTS = [
+    ("hubert_base.pt", "/root/rvc-app/assets/hubert/hubert_base.pt", 150000000, True),
+    ("rmvpe.pt", "/root/rvc-app/assets/rmvpe/rmvpe.pt", 170000000, False),
+]
+
+missing_required = []
+for label, path, min_size, required in WEIGHTS:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = -1
+    if size < min_size:
+        if size < 0:
+            print("PREFLIGHT_WEIGHT %s :: 缺失" % label)
+        else:
+            print("PREFLIGHT_WEIGHT %s :: 不完整（%d / %d 字节）" % (label, size, min_size))
+        if required:
+            missing_required.append(label)
+    else:
+        print("PREFLIGHT_WEIGHT_OK %s :: %d" % (label, size))
+
+print("PREFLIGHT_SUMMARY bad=%d total=%d weights_missing=%d"
+      % (len(bad), len(MODULES), len(missing_required)))
 sys.exit(0)
 """
 
@@ -110,6 +148,17 @@ sys.exit(0)
 
         fun stop(context: Context) {
             context.stopService(Intent(context, RvcService::class.java))
+        }
+
+        /**
+         * 重启后端：停服务再拉起来。
+         *
+         * 补完权重/依赖后必须走这条路 —— 预检结果缓存在 [lastDependencyError]，
+         * 不重启的话界面横幅会一直挂着「权重未就绪」，即使文件已经下好。
+         */
+        fun restart(context: Context) {
+            stop(context)
+            start(context)
         }
     }
 
@@ -374,17 +423,34 @@ sys.exit(0)
         val bad = out.lines()
             .filter { it.startsWith(PREFLIGHT_BAD) }
             .map { it.removePrefix(PREFLIGHT_BAD).trim() }
-        if (bad.isEmpty()) return null
+        // 权重缺失单独归类：它不是 pip 能修的，要走「补下载」而不是「补齐依赖」，
+        // 文案必须区分开，否则用户点了「补齐依赖」跑完一轮 apt/pip 依然失败。
+        val missingWeights = out.lines()
+            .filter { it.startsWith(PREFLIGHT_WEIGHT) }
+            .map { it.removePrefix(PREFLIGHT_WEIGHT).trim() }
+        if (bad.isEmpty() && missingWeights.isEmpty()) return null
 
-        // 例如 libgomp.so.1 缺失会呈现为
-        // "torch :: ImportError: libgomp.so.1: cannot open shared object file"，
-        // 把原因一起带上，免得只看到模块名不知道为何装不上。
-        val detail = bad.joinToString("；") { line ->
-            val name = line.substringBefore(" :: ").trim()
-            val why = line.substringAfter(" :: ", "").trim()
-            if (why.isNotEmpty()) "$name（$why）" else name
+        val parts = ArrayList<String>()
+        if (bad.isNotEmpty()) {
+            // 例如 libgomp.so.1 缺失会呈现为
+            // "torch :: ImportError: libgomp.so.1: cannot open shared object file"，
+            // 把原因一起带上，免得只看到模块名不知道为何装不上。
+            val detail = bad.joinToString("；") { line ->
+                val name = line.substringBefore(" :: ").trim()
+                val why = line.substringAfter(" :: ", "").trim()
+                if (why.isNotEmpty()) "$name（$why）" else name
+            }
+            parts.add("缺少/无法导入 ${bad.size} 个模块：$detail")
         }
-        return "缺少/无法导入 ${bad.size} 个模块：$detail"
+        if (missingWeights.isNotEmpty()) {
+            val detail = missingWeights.joinToString("；") { line ->
+                val name = line.substringBefore(" :: ").trim()
+                val why = line.substringAfter(" :: ", "").trim()
+                if (why.isNotEmpty()) "$name（$why）" else name
+            }
+            parts.add("推理权重未就绪：$detail")
+        }
+        return parts.joinToString("\n")
     }
 
     // ==================== 通知与保活 ====================

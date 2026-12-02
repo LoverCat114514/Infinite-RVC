@@ -107,7 +107,45 @@ object OptionalPkg {
         sizeLabel = "173MB（需下载）",
     )
 
-    val ALL = listOf(PARSELMOUTH, RMVPE)
+    /**
+     * HuBERT 特征提取权重。
+     *
+     * 它是**推理必需**的，不是可选项 —— 放在这里是因为它的获取方式与 rmvpe
+     * 完全一样（同一个 HF 仓库、同一批镜像、同样的断点续传），复用一套下载
+     * 代码比在 bootstrap 里再写一遍可靠。
+     *
+     * 为什么需要它单独可装：bootstrap 里 hubert 下载失败会让整个安装失败
+     * （否则用户会得到一个"环境就绪"但一转换就报 FileNotFoundError 的空壳）。
+     * 但失败后让用户重跑一遍 apt + pip（十几分钟）只为补一个 180MB 的文件
+     * 是荒谬的，所以这里提供单独补下载的入口。
+     */
+    val HUBERT = Pkg(
+        id = "hubert",
+        title = "HuBERT 特征提取权重（必需）",
+        why = "所有音高提取方法都依赖它。约 181MB，需联网下载，支持断点续传。",
+        kind = Kind.REMOTE_FILE,
+        remoteUrls = listOf(
+            "https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/hubert_base.pt",
+            "https://gitee.com/hf-models/VoiceConversionWebUI/raw/main/hubert_base.pt",
+            "https://hf-mirror.net/lj1995/VoiceConversionWebUI/resolve/main/hubert_base.pt",
+            "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/hubert_base.pt",
+        ),
+        guestDest = "assets/hubert/hubert_base.pt",
+        // 官方 189507909 字节，放宽到 150MB 容忍镜像差异（与 bootstrap.sh 一致）
+        minBytes = 150_000_000L,
+        sizeLabel = "181MB（需下载）",
+    )
+
+    val ALL = listOf(PARSELMOUTH, HUBERT, RMVPE)
+
+    /**
+     * 推理必需但当前缺失的组件。
+     *
+     * 供启动自检与界面横幅使用：权重没下来时不能让用户去点「补齐依赖」
+     * （那会重跑 apt/pip，十几分钟且修不好这个问题），要直接补下载。
+     */
+    fun missingRequired(context: Context): List<Pkg> =
+        listOf(HUBERT).filterNot { isInstalled(context, it) }
 
     fun byId(id: String): Pkg? = ALL.firstOrNull { it.id == id }
 
@@ -359,7 +397,7 @@ object OptionalPkg {
                 }
             } catch (e: Exception) {
                 LogStore.optional.append("[optional] 该源失败：${e.message}")
-                RvcLog.w("optional: rmvpe download failed from $url: ${e.message}")
+                RvcLog.w("optional: ${pkg.id} download failed from $url: ${e.message}")
             }
         }
         if (part.exists()) part.delete()

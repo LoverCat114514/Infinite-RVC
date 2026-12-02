@@ -32,7 +32,7 @@ class EnvManager(private val context: Context) {
         private const val CONNECT_TIMEOUT = 30L
         private const val READ_TIMEOUT = 600L
         /** 后端代码版本标记。改了 assets/app/ 下任何东西都必须同步 +1。 */
-        const val BACKEND_REVISION = "2026-12-01-infinite-rvc-v11"
+        const val BACKEND_REVISION = "2026-12-02-infinite-rvc-v12"
 
         // ==================== 安装执行权（进程级唯一）====================
         // 之前 MainActivity 和 RvcService 各自 new EnvManager().install()，
@@ -353,7 +353,12 @@ class EnvManager(private val context: Context) {
                 broadcastLog("依赖安装失败，日志尾部：")
                 for (l in tail.lines()) broadcastLog("  $l")
                 broadcastStage("安装依赖环境", 0f, "依赖安装失败")
-                broadcastDone(false, "依赖安装失败（见上方日志）")
+                // 失败原因要说到点上。最常见的是 apt/pip 全装好了、只有权重没下来，
+                // 这时让用户看到"权重未下载"能直接指向补下载按钮；
+                // 否则只有一句"依赖安装失败（见上方日志）"，用户面对 1700 行
+                // apt 输出根本找不到问题在哪。
+                val weightMsg = missingWeightHint()
+                broadcastDone(false, weightMsg ?: "依赖安装失败（见上方日志）")
                 return
             }
 
@@ -460,6 +465,23 @@ class EnvManager(private val context: Context) {
      * `execve("/usr/bin/sh"): Permission denied`（EACCES），表现为环境永远起不来。
      * 这里不依赖 tar 头，按文件内容判断——只要它需要被执行，就确保能被执行。
      */
+    /**
+     * 权重缺失的精确提示；没有缺失则返回 null。
+     *
+     * 判据与 bootstrap.sh / OptionalPkg.kt 完全一致（尺寸下限），
+     * 三处标准必须相同，否则会出现"bootstrap 认为没下完、App 认为已就绪"。
+     */
+    private fun missingWeightHint(): String? {
+        val appRoot = EnvPaths.appRoot(context)
+        val hubert = File(appRoot, "assets/hubert/hubert_base.pt")
+        if (!hubert.isFile || hubert.length() < 150_000_000L) {
+            val got = if (hubert.isFile) "${hubert.length() / 1048576} MB" else "缺失"
+            return "HuBERT 权重未下载完成（$got / 181MB）。" +
+                "软件环境已装好，无需重装，点下方「下载 HuBERT 权重」单独补齐即可。"
+        }
+        return null
+    }
+
     private fun repairExecPermissions(envRoot: File): Pair<Int, Int> {
         var execFixed = 0
         var dirFixed = 0
