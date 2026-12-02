@@ -12,6 +12,26 @@ Android APK 专用改造：
 
 import os
 import sys
+
+# ---------------------------------------------------------------------------
+# 线程数收敛
+#
+# proot 靠 ptrace 转译 syscall，PyTorch 的 at::parallel_for 在这种环境下
+# 可能因为 clone()/futex() 失败而抛 std::future_error: Broken promise ——
+# 任务提交出去，工作线程没跑起来，promise 析构时没 set_value，future.get()
+# 就炸。RMVPE 的 E2E 是纯卷积网络，第一个把 8 个核心全吃满的算子，所以在
+# 它身上先炸出来。
+#
+# 这里在导入 torch 之前就把线程数压到 4，配合 pipeline 里的逐级降级重试，
+# 双保险。环境变量优先（ProotRunner 会设好），没设就自己取。
+# ---------------------------------------------------------------------------
+if not os.environ.get('OMP_NUM_THREADS'):
+    _threads = str(min(4, os.cpu_count() or 4))
+    os.environ['OMP_NUM_THREADS'] = _threads
+    os.environ.setdefault('MKL_NUM_THREADS', _threads)
+    os.environ.setdefault('OPENBLAS_NUM_THREADS', _threads)
+    os.environ.setdefault('NUMEXPR_NUM_THREADS', _threads)
+
 import uuid
 import json
 import logging
@@ -34,6 +54,18 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, current_dir)
 
 from rvc_inference import RVCInference
+
+# torch 已经由 rvc_inference 导入，这里补一次线程数收敛。
+# 放在 import 之后是因为 torch.set_num_threads 只能操作已加载的库；
+# 环境变量在导入前设好（见上文），两者配合覆盖两种启动路径。
+try:
+    import torch as _torch
+
+    _torch.set_num_threads(min(4, os.cpu_count() or 4))
+    # interop 池（JIT/并行算子间的并发）在 proot 下更容易出问题，压到 1
+    _torch.set_num_interop_threads(1)
+except Exception:  # 已设置过会抛 RuntimeError，忽略即可
+    pass
 
 # 配置日志
 logging.basicConfig(
@@ -68,6 +100,7 @@ os.makedirs(app.config['MODELS_FOLDER'], exist_ok=True)
 
 # 文件清理配置
 FILE_RETENTION_HOURS = 24  # 文件保留时间（小时）
+
 
 
 def cleanup_old_files(folder, hours=FILE_RETENTION_HOURS):
@@ -209,6 +242,11 @@ def _brief_error(exc):
     """
     name = type(exc).__name__
     msg = str(exc).strip()
+    # PyTorch 线程池在 proot 下崩掉时的报错对用户毫无意义，
+    # 直接翻译成能指导操作的句子。
+    if 'Broken promise' in msg or 'future_error' in msg:
+        return ('推理线程异常（std::future_error）。已自动降级重试，'
+                '若仍失败请改用 Crepe 或 Harvest 音高算法')
     # 常见异常翻译成人话，剩下的原样带上类型名，至少能搜
     table = {
         'OutOfMemoryError': '内存不足，请换短一点的音频或关闭其它应用后重试',
@@ -1201,6 +1239,19 @@ def get_status():
     })
 
 
+def _torch_threads():
+    """当前 PyTorch 实际使用的线程数（诊断用）。
+
+    和 OMP_NUM_THREADS 可能不一致：pipeline 的降级重试会调
+    torch.set_num_threads()，这里是真实生效值。
+    """
+    try:
+        import torch
+        return torch.get_num_threads()
+    except Exception:
+        return None
+
+
 @app.route('/api/diagnostics', methods=['GET'])
 def diagnostics():
     """给界面拼「诊断报告」用的原始素材。
@@ -1248,6 +1299,7 @@ def diagnostics():
         'models_count': len(inference.list_models()),
         'f0_methods': ['harvest', 'pm', 'crepe', 'rmvpe'],
         'threads': os.environ.get('OMP_NUM_THREADS', ''),
+        'torch_threads': _torch_threads(),
     }
 
     # 依赖是否齐全：缺哪个模块是最常见的失败原因

@@ -30,6 +30,72 @@ from scipy import signal
 now_dir = os.getcwd()
 sys.path.append(now_dir)
 
+
+def _thread_counts():
+    """候选线程数，严格从多到少，最后一级必定是 1。
+
+    单核机器上 n//2 会算成 0 再被 max 抬到 1，导致序列变成
+    [1, 2]——线程数反而往上走，重试没意义。这里统一过滤，
+    保证单调递减。
+    """
+    n = max(1, os.cpu_count() or 4)
+    out = []
+    for v in (n, n // 2, 2, 1):
+        v = max(1, v)
+        if v < (out[-1] if out else v + 1) or not out:
+            if v not in out:
+                out.append(v)
+    return out
+
+
+def _is_thread_pool_error(exc):
+    """判断是否 PyTorch 线程池崩了。
+
+    proot 用 ptrace 转译 syscall，clone()/futex() 被拦时
+    at::parallel_for 提交的任务收不回来，promise 没 set_value，
+    future.get() 就抛 std::future_error: Broken promise。
+    """
+    msg = str(exc)
+    return (
+        "Broken promise" in msg
+        or "future_error" in msg
+        or "std::system_error" in msg
+        or "Resource temporarily unavailable" in msg
+        or "pthread_create" in msg
+    )
+
+
+def run_with_thread_fallback(fn, what="推理"):
+    """按线程数降级重试执行 fn。
+
+    proot 下 PyTorch 多线程可能因 clone 失败抛 Broken promise，
+    降线程数通常能过；单线程仍失败就把原异常抛给上层。
+    注意：只有线程池类错误才重试，别的异常（比如维度不匹配）
+    重试没意义，直接抛。
+    """
+    last = None
+    counts = _thread_counts()
+    for i, threads in enumerate(counts):
+        try:
+            torch.set_num_threads(threads)
+            if i > 0:
+                logger.warning("%s：降级到 %d 线程重试", what, threads)
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            if not _is_thread_pool_error(exc):
+                raise
+            last = exc
+            if i + 1 < len(counts):
+                logger.warning(
+                    "%s：%d 线程失败（%s），降级重试", what, threads, exc
+                )
+            else:
+                logger.error(
+                    "%s：单线程仍失败（%s），已无更低的线程数可降", what, exc
+                )
+    raise last
+
+
 bh, ah = signal.butter(N=5, Wn=48, btype="high", fs=16000)
 
 input_audio_path2wav = {}
@@ -138,21 +204,26 @@ class Pipeline(object):
             batch_size = 512
             # Compute pitch using first gpu
             audio = torch.tensor(np.copy(x))[None].float()
-            f0, pd = torchcrepe.predict(
-                audio,
-                self.sr,
-                self.window,
-                f0_min,
-                f0_max,
-                model,
-                batch_size=batch_size,
-                device=self.device,
-                return_periodicity=True,
-            )
-            pd = torchcrepe.filter.median(pd, 3)
-            f0 = torchcrepe.filter.mean(f0, 3)
-            f0[pd < 0.1] = 0
-            f0 = f0[0].cpu().numpy()
+
+            def _run_crepe():
+                f0_local, pd_local = torchcrepe.predict(
+                    audio,
+                    self.sr,
+                    self.window,
+                    f0_min,
+                    f0_max,
+                    model,
+                    batch_size=batch_size,
+                    device=self.device,
+                    return_periodicity=True,
+                )
+                pd_local = torchcrepe.filter.median(pd_local, 3)
+                f0_local = torchcrepe.filter.mean(f0_local, 3)
+                f0_local[pd_local < 0.1] = 0
+                return f0_local[0].cpu().numpy()
+
+            # crepe 是 CNN，和 rmvpe 一样会撞上 proot 下的线程池问题
+            f0 = run_with_thread_fallback(_run_crepe, what="Crepe 音高提取")
         elif f0_method == "rmvpe":
             if not hasattr(self, "model_rmvpe"):
                 from infer.lib.rmvpe import RMVPE
@@ -165,7 +236,10 @@ class Pipeline(object):
                     is_half=self.is_half,
                     device=self.device,
                 )
-            f0 = self.model_rmvpe.infer_from_audio(x, thred=0.03)
+            f0 = run_with_thread_fallback(
+                lambda: self.model_rmvpe.infer_from_audio(x, thred=0.03),
+                what="RMVPE 音高提取",
+            )
 
             if "privateuseone" in str(self.device):  # clean ortruntime memory
                 del self.model_rmvpe.model
@@ -196,6 +270,16 @@ class Pipeline(object):
         f0_mel[f0_mel > 255] = 255
         f0_coarse = np.rint(f0_mel).astype(np.int32)
         return f0_coarse, f0bak  # 1-0
+
+    def vc_safe(self, *args, **kwargs):
+        """vc() 的线程降级包装。
+
+        推理段是逐段执行的，某段因线程池炸掉只需重跑这一段，
+        已经落盘的分片不受影响。
+        """
+        return run_with_thread_fallback(
+            lambda: self.vc(*args, **kwargs), what="语音转换"
+        )
 
     def vc(
         self,
@@ -403,7 +487,7 @@ class Pipeline(object):
         for t in opt_ts:
             t = t // self.window * self.window
             if if_f0 == 1:
-                seg = self.vc(
+                seg = self.vc_safe(
                     model,
                     net_g,
                     sid,
@@ -421,7 +505,7 @@ class Pipeline(object):
                 if segment_callback is not None:
                     segment_callback(seg)
             else:
-                seg = self.vc(
+                seg = self.vc_safe(
                     model,
                     net_g,
                     sid,
@@ -440,7 +524,7 @@ class Pipeline(object):
                     segment_callback(seg)
             s = t
         if if_f0 == 1:
-            seg = self.vc(
+            seg = self.vc_safe(
                 model,
                 net_g,
                 sid,
@@ -458,7 +542,7 @@ class Pipeline(object):
             if segment_callback is not None:
                 segment_callback(seg)
         else:
-            seg = self.vc(
+            seg = self.vc_safe(
                 model,
                 net_g,
                 sid,

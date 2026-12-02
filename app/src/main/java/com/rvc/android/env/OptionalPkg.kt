@@ -136,7 +136,66 @@ object OptionalPkg {
         sizeLabel = "181MB（需下载）",
     )
 
-    val ALL = listOf(PARSELMOUTH, HUBERT, RMVPE)
+    /**
+     * HuBERT ONNX 加速模型（v1 用 layer9，v2 用 layer12）。
+     *
+     * 为什么值得做：HuBERT 特征提取是整个流程里最重的一段，ONNX Runtime 的
+     * XNNPACK EP 在手机 ARM 上比 PyTorch CPU 后端快得多（构建机实测 layer9
+     * 8 秒音频 0.80s、layer12 1.10s）。
+     *
+     * 为什么不进 APK：两个文件共 671MB，会把安装包从 9MB 撑到 680MB。
+     * 绝大多数用户用 harvest 就够，不该让他们为这个付体积代价。
+     *
+     * 为什么放 GitHub Release 而不是 HuggingFace：这是本项目自己导出的产物
+     * （opset 17、动态帧维度、输入已 pad 到 640 倍数），和上游权重不是一回事，
+     * 放自己仓库便于版本对齐。国内走反代，实测三家反代都能 206 续传。
+     */
+    val HUBERT_ONNX_V1 = Pkg(
+        id = "hubert_onnx_v1",
+        title = "HuBERT ONNX 加速（v1 模型）",
+        why = "只有 RVC v1 模型能用。开启后特征提取走 ONNX Runtime，比 PyTorch 快。约 280MB，需联网下载。",
+        kind = Kind.REMOTE_FILE,
+        remoteUrls = onnxUrls("hubert_layer9.onnx"),
+        guestDest = "assets/hubert/hubert_layer9.onnx",
+        // 实际 293506349 字节
+        minBytes = 280_000_000L,
+        sizeLabel = "280MB（需下载）",
+    )
+
+    val HUBERT_ONNX_V2 = Pkg(
+        id = "hubert_onnx_v2",
+        title = "HuBERT ONNX 加速（v2 模型）",
+        why = "只有 RVC v2 模型能用。开启后特征提取走 ONNX Runtime，比 PyTorch 快。约 360MB，需联网下载。",
+        kind = Kind.REMOTE_FILE,
+        remoteUrls = onnxUrls("hubert_layer12.onnx"),
+        guestDest = "assets/hubert/hubert_layer12.onnx",
+        // 实际 377859897 字节
+        minBytes = 360_000_000L,
+        sizeLabel = "360MB（需下载）",
+    )
+
+    /**
+     * ONNX 资产的下载源。
+     *
+     * GitHub Release 直链在国内时通时不通，所以反代排在前面；
+     * 三家反代实测对 Range 请求都返回 206，断点续传可用。
+     */
+    private fun onnxUrls(fileName: String): List<String> {
+        val direct =
+            "https://github.com/LoverCat114514/Infinite-RVC/releases/download/onnx-hubert-v1/$fileName"
+        return listOf(
+            "https://ghfast.top/$direct",
+            "https://ghproxy.net/$direct",
+            "https://gh-proxy.com/$direct",
+            direct,
+        )
+    }
+
+    val ALL = listOf(PARSELMOUTH, HUBERT, RMVPE, HUBERT_ONNX_V1, HUBERT_ONNX_V2)
+
+    /** 已装上的 ONNX 加速模型（可能 0、1 或 2 个）。 */
+    fun installedOnnx(context: Context): List<Pkg> =
+        listOf(HUBERT_ONNX_V1, HUBERT_ONNX_V2).filter { isInstalled(context, it) }
 
     /**
      * 推理必需但当前缺失的组件。
@@ -159,6 +218,14 @@ object OptionalPkg {
         "rmvpe" -> RMVPE
         else -> null
     }
+
+    /** 某个模型版本能用的 ONNX 加速包。 */
+    fun onnxFor(version: String): Pkg =
+        if (version == "v2") HUBERT_ONNX_V2 else HUBERT_ONNX_V1
+
+    /** 是不是 ONNX 加速包（界面文案要区分，它不改音高方法）。 */
+    fun isOnnx(pkg: Pkg): Boolean =
+        pkg.id == HUBERT_ONNX_V1.id || pkg.id == HUBERT_ONNX_V2.id
 
     interface Listener {
         /** 进度提示（主线程外的调用方自行切线程）。 */
@@ -243,9 +310,13 @@ object OptionalPkg {
                     Kind.REMOTE_FILE -> downloadRemote(context, pkg)
                 }
                 msg = if (ok) {
-                    "安装成功，可以把音高提取方法切换为「${pkg.title.substringBefore('（')}」了"
+                    if (isOnnx(pkg)) {
+                        "安装成功，重启后端后自动启用 ONNX 加速"
+                    } else {
+                        "安装成功，可以把音高提取方法切换为「${pkg.title.substringBefore('（')}」了"
+                    }
                 } else {
-                    "安装失败，详见上方日志（其余音高方法不受影响）"
+                    "安装失败，详见上方日志（其余功能不受影响）"
                 }
                 LogStore.optional.append(if (ok) "[ok] $msg" else "[error] $msg")
             } catch (e: Exception) {

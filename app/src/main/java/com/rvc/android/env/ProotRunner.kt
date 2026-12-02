@@ -156,6 +156,17 @@ class ProotRunner(private val context: Context) {
         // 必须换成 rootfs 内的标准路径；绝对路径调用也照此生效。
         env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+        // proot 用 ptrace 转译 syscall，PyTorch 的线程池在这种环境下
+        // clone()/futex() 可能失败，抛 std::future_error: Broken promise。
+        // 限制 OpenMP / MKL / OpenBLAS 的线程数能显著降低触发概率；
+        // 真正的兜底是 pipeline.run_with_thread_fallback 的逐级降级。
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4).toString()
+        env["OMP_NUM_THREADS"] = threads
+        env["MKL_NUM_THREADS"] = threads
+        env["OPENBLAS_NUM_THREADS"] = threads
+        env["NUMEXPR_NUM_THREADS"] = threads
+        env["VECLIB_MAXIMUM_THREADS"] = threads
+
         // 清掉 Android 注入的变量，避免 rootfs 内程序误判平台
         env.remove("LD_PRELOAD")
         for (k in listOf(

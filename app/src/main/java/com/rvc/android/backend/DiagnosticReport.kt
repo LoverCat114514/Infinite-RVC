@@ -109,6 +109,9 @@ object DiagnosticReport {
             sb.appendLine("模型已加载: ${env.optBoolean("model_loaded", false)}")
             sb.appendLine("HuBERT 已加载: ${env.optBoolean("hubert_loaded", false)}")
             sb.appendLine("模型数量: ${env.optInt("models_count", 0)}")
+            // 线程数会影响 proot 下 PyTorch 卷积能否跑通（Broken promise 的诱因），
+            // 排查这类问题第一眼看的就是它。
+            sb.appendLine("线程数: OMP=${env.optString("threads", "-")} / torch=${env.optInt("torch_threads", -1)}")
             sb.appendLine("任务总数: ${diag.totalTasks}（运行中 ${diag.runningTasks}）")
             sb.appendLine()
             sb.appendLine("[依赖模块]")

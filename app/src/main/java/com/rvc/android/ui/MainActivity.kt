@@ -124,6 +124,13 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var optionalInstalledId: String? = null
     private var pmCheckGeneration = 0
 
+    // ONNX 加速（HuBERT 特征提取的 ONNX Runtime 版本）
+    private lateinit var onnxRow: View
+    private lateinit var onnxState: TextView
+    private lateinit var btnInstallOnnx: TextView
+    /** 当前模型版本对应的 ONNX 包（v1→layer9 / v2→layer12）。 */
+    private var onnxPkg: OptionalPkg.Pkg? = null
+
     // 状态
     private val models = mutableListOf<String>()
     private var selectedAudio: File? = null
@@ -197,6 +204,9 @@ class MainActivity : AppCompatActivity() {
         noticeBody = findViewById(R.id.noticeBody)
         btnDeleteModel = findViewById(R.id.btnDeleteModel)
         modelIndexState = findViewById(R.id.modelIndexState)
+        onnxRow = findViewById(R.id.onnxRow)
+        onnxState = findViewById(R.id.onnxState)
+        btnInstallOnnx = findViewById(R.id.btnInstallOnnx)
 
         btnConvert = findViewById(R.id.btnConvert)
         convertProgress = findViewById(R.id.convertProgress)
@@ -229,6 +239,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnAudioRemove).setOnClickListener { clearAudio() }
         btnAudioPlay.setOnClickListener { toggleAudioPreview() }
         pmHintButton.setOnClickListener { startInstallOptional() }
+        btnInstallOnnx.setOnClickListener { startInstallOnnx() }
 
         findViewById<View>(R.id.btnDeleteModel).setOnClickListener { confirmDeleteModel() }
         findViewById<View>(R.id.btnUploadIndex).setOnClickListener { pickIndex() }
@@ -444,6 +455,7 @@ class MainActivity : AppCompatActivity() {
                 modelInfoBox.visibility = if (empty) View.GONE else View.VISIBLE
                 btnDeleteModel.visibility = if (empty) View.GONE else View.VISIBLE
                 modelIndexState.visibility = View.GONE
+                onnxRow.visibility = View.GONE
                 if (!empty) {
                     val target = preferredModel ?: previous
                     val index = models.indexOf(target).takeIf { it >= 0 } ?: 0
@@ -471,6 +483,7 @@ class MainActivity : AppCompatActivity() {
                 if (generation != modelInfoGeneration || isDestroyed) return@post
                 if (info == null) {
                     modelInfoBox.visibility = View.GONE
+                    onnxRow.visibility = View.GONE
                     return@post
                 }
                 modelVersion.text = info.version
@@ -482,6 +495,7 @@ class MainActivity : AppCompatActivity() {
                 modelIndexState.setTextColor(
                     if (info.hasIndex) 0xFF22B8A6.toInt() else 0xFFF08A24.toInt()
                 )
+                refreshOnnxState(info.version)
             }
         }.start()
     }
@@ -1185,6 +1199,92 @@ class MainActivity : AppCompatActivity() {
                             toast(getString(R.string.optional_failed))
                             refreshOptionalHint()
                         }
+                    }
+                }
+            }
+        )
+    }
+
+    // ==================== ONNX 加速 ====================
+
+    /**
+     * 按当前模型的版本刷新 ONNX 加速那一行。
+     *
+     * 为什么要看版本：v1 模型走 layer9（256 维输出），v2 模型走 layer12（768 维）。
+     * 拿错层的模型喂进去维度就对不上，直接崩。所以这里不是"有没有 ONNX"，
+     * 而是"这个版本的 ONNX 有没有"。
+     */
+    private fun refreshOnnxState(version: String) {
+        val pkg = OptionalPkg.onnxFor(version)
+        onnxPkg = pkg
+        onnxRow.visibility = View.VISIBLE
+        btnInstallOnnx.visibility = View.GONE
+        onnxState.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        onnxState.text = getString(R.string.onnx_state_missing)
+
+        // 已装过就别再探了：文件大小检查要 stat 一个 300MB 的文件，虽然快，
+        // 但每次切模型都做一遍没必要。
+        if (OptionalPkg.isInstalled(this, pkg)) {
+            onnxState.text = getString(R.string.onnx_state_ready)
+            onnxState.setTextColor(0xFF22B8A6.toInt())
+            return
+        }
+
+        // 另一种情况：装了另一个版本的 ONNX，对当前模型没用。明说出来，
+        // 免得用户以为自己开过了。
+        val other = if (version == "v2") OptionalPkg.HUBERT_ONNX_V1 else OptionalPkg.HUBERT_ONNX_V2
+        if (OptionalPkg.isInstalled(this, other)) {
+            onnxState.text = getString(R.string.onnx_state_wrong_version)
+        }
+        btnInstallOnnx.visibility = View.VISIBLE
+    }
+
+    /**
+     * 下载当前模型版本对应的 ONNX 加速模型。
+     *
+     * 跟音高组件的按需安装分开写，因为文案不同（这个装完要重启后端才生效，
+     * 而且它不改变音高方法，只影响速度）。
+     */
+    private fun startInstallOnnx() {
+        val pkg = onnxPkg ?: return
+        if (OptionalPkg.isAnyRunning()) {
+            toast(getString(R.string.optional_installing_short))
+            return
+        }
+        val version = if (pkg.id == OptionalPkg.HUBERT_ONNX_V2.id) "v2" else "v1"
+        val label = getString(
+            if (version == "v2") R.string.onnx_dialog_body_v2 else R.string.onnx_dialog_body_v1
+        )
+        val body = TextView(this).apply {
+            text = label
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+            textSize = 12f
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+        }
+
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.onnx_dialog_title)
+            .setView(body)
+            .setNegativeButton(R.string.optional_close, null)
+            .create()
+        dialog.setOnDismissListener { refreshOnnxState(version) }
+        dialog.show()
+
+        onnxState.text = getString(R.string.onnx_installing)
+        btnInstallOnnx.visibility = View.GONE
+
+        OptionalPkg.install(
+            this, pkg,
+            object : OptionalPkg.Listener {
+                override fun onDone(success: Boolean, message: String) {
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(message)
+                        // 装完必须重启后端：HuBERT 在进程启动时按文件存在与否
+                        // 决定走 ONNX 还是 PyTorch，运行期不会自己切。
+                        if (success) RvcService.restart(this@MainActivity)
+                        refreshOnnxState(version)
                     }
                 }
             }

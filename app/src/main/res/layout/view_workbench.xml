@@ -242,6 +242,38 @@
                     android:gravity="center"
                     android:text="@string/model_index_hint"
                     android:textSize="10sp" />
+
+                <!-- ONNX 加速：有对应版本的模型才有意义，所以放在模型卡里 -->
+                <LinearLayout
+                    android:id="@+id/onnxRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:visibility="gone">
+                    <TextView
+                        android:id="@+id/onnxState"
+                        style="@style/Text.Caption"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:textSize="11sp"
+                        android:text="" />
+                    <TextView
+                        android:id="@+id/btnInstallOnnx"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:background="@drawable/bg_tag"
+                        android:textColor="@color/brand"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:text="@string/onnx_install"
+                        android:visibility="gone" />
+                </LinearLayout>
             </LinearLayout>
         </androidx.cardview.widget.CardView>
 

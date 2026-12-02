@@ -136,6 +136,15 @@
     <string name="model_delete_confirm">将同时删除模型文件与索引文件，不可恢复。确定删除吗？</string>
     <string name="model_index_upload">导入 .index 索引</string>
     <string name="model_index_hint">请选择与当前模型配套的索引文件，索引能明显提升音色还原度。</string>
+    <string name="onnx_install">开启加速</string>
+    <string name="onnx_state_ready">ONNX 加速：已启用</string>
+    <string name="onnx_state_missing">ONNX 加速未开启，特征提取走 PyTorch</string>
+    <string name="onnx_state_wrong_version">ONNX 加速包不匹配当前模型版本</string>
+    <string name="onnx_installing">正在下载 ONNX 模型…</string>
+    <string name="onnx_dialog_title">下载 ONNX 加速模型</string>
+    <string name="onnx_dialog_body">将下载 %1$s（约 %2$s）。\n\n下载完成后需要重启后端才生效。中途退出不会丢进度，下次会断点续传。</string>
+    <string name="onnx_dialog_body_v1">当前模型是 v1 版本，将下载 hubert_layer9.onnx（280MB）。\n\n装好后自动启用，只加速特征提取这一步（约占单次转换耗时的三成）。中途退出不会丢进度，下次断点续传。</string>
+    <string name="onnx_dialog_body_v2">当前模型是 v2 版本，将下载 hubert_layer12.onnx（360MB）。\n\n装好后自动启用，只加速特征提取这一步（约占单次转换耗时的三成）。中途退出不会丢进度，下次断点续传。</string>
     <string name="audio_manage">管理已导入音频</string>
     <string name="audio_auto_delete">转换完成后自动删除本次输入</string>
     <string name="history_open">作品</string>

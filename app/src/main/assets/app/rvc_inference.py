@@ -57,9 +57,13 @@ class RVCInference:
         
         # 设置设备
         if use_onnx is None:
-            # 自动检测：存在 HuBERT ONNX 模型则启用加速
-            use_onnx = os.path.exists(
-                os.path.join(current_dir, "assets", "hubert", "hubert_layer9.onnx")
+            # 自动检测：任一 HuBERT ONNX 存在就先开着，具体某个模型版本能不能用
+            # 在 load_hubert 里按版本再判一次（v1 要 layer9、v2 要 layer12，
+            # 用户可能只下了一个）。这里只看有没有，避免把开关写死成 layer9。
+            _onnx_dir = os.path.join(current_dir, "assets", "hubert")
+            use_onnx = any(
+                os.path.exists(os.path.join(_onnx_dir, f"hubert_layer{n}.onnx"))
+                for n in (9, 12)
             )
         self.use_onnx = use_onnx
         
@@ -123,7 +127,10 @@ class RVCInference:
                 self.pipeline = Pipeline(self.tgt_sr, self._get_config())
                 logger.info(f"模型加载完成(ONNX加速)，版本: {self.version}，采样率: {self.tgt_sr}")
                 return
-            logger.warning(f"未找到 ONNX 模型: {onnx_path}，回退到 PyTorch 推理")
+            logger.info(
+                "Synthesizer 使用 PyTorch 推理（%s 无配套 .onnx，只有 HuBERT 走 ONNX）",
+                Path(model_path).stem,
+            )
         
         # 根据版本选择模型类
         synthesizer_class = {
@@ -176,13 +183,20 @@ class RVCInference:
         if self.use_onnx:
             from onnx_engine import OnnxHubertWrapper
             onnx_dir = os.path.join(current_dir, "assets", "hubert")
-            if os.path.exists(os.path.join(onnx_dir, "hubert_layer9.onnx")):
+            # v1 模型用 layer9（256 维），v2 用 layer12（768 维）。
+            # 只下了其中一个的用户仍然能跑对应版本的模型，另一个版本回退 PyTorch。
+            want = 9 if (self.version or "v1") == "v1" else 12
+            want_path = os.path.join(onnx_dir, f"hubert_layer{want}.onnx")
+            if os.path.exists(want_path):
                 self.hubert_model = OnnxHubertWrapper(
                     onnx_dir, threads=os.cpu_count() or 4
                 )
-                logger.info("HuBERT 使用 ONNX Runtime 加速")
+                logger.info("HuBERT 使用 ONNX Runtime 加速（layer %d）", want)
                 return
-            logger.warning("未找到 HuBERT ONNX 模型，回退到 PyTorch 推理")
+            logger.warning(
+                "未找到 %s 对应的 HuBERT ONNX（hubert_layer%d.onnx），本模型回退 PyTorch 推理",
+                self.version or "v1", want,
+            )
         
         hubert_path = os.path.join(current_dir, "assets", "hubert", "hubert_base.pt")
         if not os.path.exists(hubert_path):
