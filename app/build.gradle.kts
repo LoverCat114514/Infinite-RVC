@@ -27,8 +27,8 @@ android {
         // Termux / UserLAnd 同样锁定 28。本应用为侧载分发，不走上架审核。
         targetSdk = 28
         // 测试期固定 0.0.1；正式发布前由用户明确指定后再改。
-        versionCode = 10
-        versionName = "0.0.10"
+        versionCode = 11
+        versionName = "0.0.11"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

@@ -1,9 +1,8 @@
 package com.rvc.android.ui
 
 /**
- * 独立 UI 层数据模型与回调契约。
- * 接入现有项目时，仅需将 BackendClient / ParamStore / OptionalPkg / EnvManager / AudioPlayer
- * 绑定到下方接口即可，无需修改 UI 布局和视图控制代码。
+ * 独立 UI 层数据模型与回调契约（完全向后兼容 v0.0.10 的 RvcBridgeActivity）。
+ * GPT-SoVITS V5 新增字段均提供默认值，新增回调均提供空实现，不破坏现有桥接代码编译。
  */
 
 enum class MainTab { COVER, TTS, SETTINGS }
@@ -53,7 +52,7 @@ data class HistoryItemUi(
 )
 
 data class OptionalPkgUi(
-    val id: String,           // parselmouth / rmvpe / hubert / hubert_onnx_v1 / hubert_onnx_v2
+    val id: String,           // parselmouth / rmvpe / hubert / hubert_onnx_v1 / hubert_onnx_v2 / gsv_v5_*
     val title: String,
     val sizeLabel: String,
     val description: String,
@@ -70,12 +69,25 @@ data class StorageUi(
 
 data class TtsRequestUi(
     val text: String,
-    val engine: String,       // "edge" / "system" / "local"
-    val voiceId: String,
-    val rate: Float,          // 0.5..2.0
-    val pitch: Int,           // -12..12
-    val volume: Int,          // 0..100
-    val applyRvc: Boolean
+    val engine: String = "gsv_v5",         // 兼容旧字段：默认 "gsv_v5"
+    val voiceId: String = "v5turbo_default",
+    val rate: Float = 1.0f,                // 语速 speed_factor: 0.5..2.0
+    val pitch: Int = 0,                    // 兼容保留字段
+    val volume: Int = 100,                 // 兼容保留字段
+    val applyRvc: Boolean = false,
+    // ---- GPT-SoVITS V5 专用参数 ----
+    val textLang: String = "auto",         // auto / zh / en / ja / ko / yue
+    val v5Variant: String = "v5turbo",     // v5turbo (4步) / v5dev (32步)
+    val device: String = "auto",           // auto / vulkan / qnn / cpu
+    val refAudioPath: String? = null,      // 3–10 秒干声参考音频路径或 URI
+    val promptText: String = "",           // 参考音频对应文本
+    val promptLang: String = "auto",       // auto / zh / en / ja / ko / yue
+    val sampleSteps: Int = 4,              // 4..32 (v5turbo 默认 4, v5dev 默认 32)
+    val temperature: Float = 1.0f,         // 0.1..2.0
+    val topK: Int = 15,                    // 1..50
+    val topP: Float = 1.0f,                // 0.1..1.0
+    val textSplitMethod: String = "cut5",  // cut5 / cut3 / cut0
+    val cacheDit: Boolean = false          // V5 Dev 32 步 DBCache 加速开关
 )
 
 interface CoverCallbacks {
@@ -109,6 +121,11 @@ interface TtsCallbacks {
     fun onToggleTtsPlay()
     fun onExportTtsResult()
     fun onSendTtsToCover()
+    // ---- GPT-SoVITS V5 新增回调（提供默认实现，不破坏现有 RvcBridgeActivity）----
+    fun onImportTtsModel() = Unit
+    fun onSelectRefAudio() = Unit
+    fun onToggleRefAudioPlay() = Unit
+    fun onRemoveRefAudio() = Unit
 }
 
 interface SettingsCallbacks {
