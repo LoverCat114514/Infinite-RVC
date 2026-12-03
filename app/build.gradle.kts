@@ -75,29 +75,10 @@ android {
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        // ONNX Runtime 的 .so 已经有 26MB，strip 只能省几 MB，而构建机是
-        // arm64、NDK 里的 llvm-strip 是 x86_64 二进制跑不起来（要 qemu 模拟）。
-        // 保留原始符号，既省一次模拟调用，也方便真机崩溃时看栈。
-        jniLibs.keepDebugSymbols += "**/*.so"
-
-        // QNN 厂商库（com.qualcomm.qti:qnn-runtime）不随 APK 打包，见下方
-        // dependencies 里的 exclude。这些库改由用户在应用内按需下载，原因：
-        //
-        // 1) 系统里明明装着一整套也调不到。app 进程用的是 linker 配置的
-        //    namespace.default，其 permitted.paths 不含 /odm/lib64 与
-        //    /vendor/lib64 —— 那两条只对 [vendor] 段开放，dlopen 直接 EPERM。
-        // 2) 但 namespace.default.permitted.paths 里有 /data，所以解压到
-        //    filesDir 下用绝对路径 dlopen 是通的，不必塞进 nativeLibraryDir。
-        // 3) 厂商库 raw 180MB，其中 libQnnHtpV*Skel.so 约 76MB 完全用不到
-        //    （DSP 侧固件，由 libcdsprpc.so 的 fastrpc 从 /odm/lib/rfsa/adsp
-        //    加载，系统自带），libQnnDsp/Gpu 也用不到。精简到 9 个 .so、
-        //    xz 后 25.7MB，放在 Release `qnn-htp-arm64-v1`。
     }
 }
 
 dependencies {
-    // 纯 JVM 单元测试：pickle 解释器（GsvTorchCheckpoint）只依赖 java.*，
-    // 可以在构建机上用真实权重文件跑通，不必装到设备上试。
     testImplementation("junit:junit:4.13.2")
 
     implementation("androidx.core:core-ktx:1.13.1")

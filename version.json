@@ -2,7 +2,7 @@
   "versionName": "0.0.12",
   "versionCode": 12,
   "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.12/Infinite-RVC-v0.0.12.apk",
-  "sha256": "9f2d6cbbf36ae0894a07f90b356e1799a6183d58d121b1c3dfdea9db1c47cd15",
+  "sha256": "0e1beea3a8858ec60653fed6f13132c007edf4ffa74c4f491b05e92663efb132",
   "size": 9544889,
   "mandatory": false,
   "notes": "移除 GPT-SoVITS 语音合成整条链路（TTS 页、onnxruntime 依赖、QNN/NPU 探测、gsv 资源），底栏回到「翻唱 / 设置」两页；安装包从 42MB 降到 9.5MB。"
