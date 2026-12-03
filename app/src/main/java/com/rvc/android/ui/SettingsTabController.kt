@@ -113,15 +113,6 @@ class SettingsTabController(
                 }
             }
             pkgsContainer.addView(row)
-            if (idx < packages.lastIndex) {
-                val divider = View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, 1
-                    ).apply { marginStart = 28; marginEnd = 28 }
-                    setBackgroundColor(context.getColor(R.color.rvc_divider))
-                }
-                pkgsContainer.addView(divider)
-            }
         }
     }
 

@@ -69,25 +69,25 @@ data class StorageUi(
 
 data class TtsRequestUi(
     val text: String,
-    val engine: String = "gsv_v5",         // 兼容旧字段：默认 "gsv_v5"
-    val voiceId: String = "v5turbo_default",
+    val engine: String = "gsv",            // gsv（GPT-SoVITS） / system（系统 TTS）
+    val voiceId: String = "v4_default",    // 角色包标识
     val rate: Float = 1.0f,                // 语速 speed_factor: 0.5..2.0
     val pitch: Int = 0,                    // 兼容保留字段
     val volume: Int = 100,                 // 兼容保留字段
     val applyRvc: Boolean = false,
-    // ---- GPT-SoVITS V5 专用参数 ----
+    // ---- GPT-SoVITS 专用参数 ----
     val textLang: String = "auto",         // auto / zh / en / ja / ko / yue
-    val v5Variant: String = "v5turbo",     // v5turbo (4步) / v5dev (32步)
-    val device: String = "auto",           // auto / vulkan / qnn / cpu
+    val modelVersion: String = "v4",       // v4（48kHz） / v5（V5 Turbo，48kHz）
+    val device: String = "auto",           // auto / cpu
     val refAudioPath: String? = null,      // 3–10 秒干声参考音频路径或 URI
     val promptText: String = "",           // 参考音频对应文本
     val promptLang: String = "auto",       // auto / zh / en / ja / ko / yue
-    val sampleSteps: Int = 4,              // 4..32 (v5turbo 默认 4, v5dev 默认 32)
+    val sampleSteps: Int = 4,              // V4 / V5 Turbo 的 CFM 步数，默认 4
     val temperature: Float = 1.0f,         // 0.1..2.0
     val topK: Int = 15,                    // 1..50
     val topP: Float = 1.0f,                // 0.1..1.0
     val textSplitMethod: String = "cut5",  // cut5 / cut3 / cut0
-    val cacheDit: Boolean = false          // V5 Dev 32 步 DBCache 加速开关
+    val cacheDit: Boolean = false          // V4 32 步 DBCache 加速开关
 )
 
 interface CoverCallbacks {
@@ -126,6 +126,13 @@ interface TtsCallbacks {
     fun onSelectRefAudio() = Unit
     fun onToggleRefAudioPlay() = Unit
     fun onRemoveRefAudio() = Unit
+    /** 切换 V4 / V5 Turbo。 */
+    fun onSelectVersion(version: String) = Unit
+    /** 切换推理后端：auto / cpu / gpu / npu。 */
+    fun onSelectDevice(device: String) = Unit
+
+    /** 管理已下载的 TTS 模型（查看占用、删除单个版本）。 */
+    fun onManageTtsModels() = Unit
 }
 
 interface SettingsCallbacks {

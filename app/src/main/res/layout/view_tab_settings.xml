@@ -268,8 +268,11 @@
                 android:id="@+id/rvc_optional_pkgs_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:divider="@color/rvc_divider"
+                android:dividerHeight="1dp"
                 android:orientation="vertical"
-                android:padding="6dp" />
+                android:padding="6dp"
+                android:showDividers="middle" />
         </com.google.android.material.card.MaterialCardView>
 
         <!-- Section 3: Storage & History Management -->

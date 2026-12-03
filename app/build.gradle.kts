@@ -27,8 +27,8 @@ android {
         // Termux / UserLAnd 同样锁定 28。本应用为侧载分发，不走上架审核。
         targetSdk = 28
         // 测试期固定 0.0.1；正式发布前由用户明确指定后再改。
-        versionCode = 11
-        versionName = "0.0.11"
+        versionCode = 14
+        versionName = "0.0.14"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -71,6 +71,10 @@ android {
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // ONNX Runtime 的 .so 已经有 26MB，strip 只能省几 MB，而构建机是
+        // arm64、NDK 里的 llvm-strip 是 x86_64 二进制跑不起来（要 qemu 模拟）。
+        // 保留原始符号，既省一次模拟调用，也方便真机崩溃时看栈。
+        jniLibs.keepDebugSymbols += "**/*.so"
     }
 }
 
@@ -84,4 +88,7 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.tukaani:xz:1.10")
+    // ONNX Runtime：GPT-SoVITS 原生推理（tts/ 包）。官方 AAR 的 arm64 库已内置
+    // CPU / NNAPI / QNN / WebGPU / XNNPACK 五个 EP，不需要自己编译。
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.29.0")
 }

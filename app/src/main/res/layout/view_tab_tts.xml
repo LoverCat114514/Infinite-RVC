@@ -15,7 +15,7 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <!-- Integration Status Notice (hide via setPendingBannerVisible(false) once V5 backend is wired) -->
+        <!-- Integration Status Notice (hide via setPendingBannerVisible(false) once backend is wired) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/rvc_tts_status_banner"
             style="@style/Widget.InfiniteRvc.Card"
@@ -34,6 +34,41 @@
                 android:textColor="@color/rvc_on_primary_container"
                 android:textSize="12sp" />
         </com.google.android.material.card.MaterialCardView>
+
+        <!-- 音色模式：默认音色 / 克隆音色 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginBottom="6dp"
+            android:text="音色模式"
+            android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/rvc_chip_group_voice_mode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/rvc_chip_mode_default"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="默认音色" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/rvc_chip_mode_clone"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="克隆音色" />
+        </com.google.android.material.chip.ChipGroup>
 
         <!-- Section 1: Target Text & Language -->
         <TextView
@@ -189,7 +224,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Section 2: V5 Model Pack, Variant & Inference Backend -->
+        <!-- Section 2: Model Pack, Version & Inference Backend -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -234,7 +269,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="GPT-SoVITS 角色 / 底模包"
+                            android:text="GPT-SoVITS 角色"
                             android:textColor="@color/rvc_text_secondary"
                             android:textSize="11sp" />
 
@@ -244,7 +279,7 @@
                             android:layout_height="wrap_content"
                             android:ellipsize="end"
                             android:maxLines="1"
-                            android:text="V5 Turbo 零样本底模 (GGUF)"
+                            android:text="GPT-SoVITS V4 底模 (s2Gv4 · 48kHz)"
                             android:textColor="@color/rvc_text_primary"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -269,15 +304,40 @@
                         style="@style/Widget.InfiniteRvc.TonalPillButton"
                         android:layout_width="0dp"
                         android:layout_height="36dp"
-                        android:layout_weight="1"
+                        android:layout_weight="1.15"
+                        android:ellipsize="end"
+                        android:maxLines="1"
                         android:minHeight="36dp"
-                        android:text="导入 GGUF / .ckpt / .pth"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="导入模型"
                         android:textSize="12sp"
                         app:icon="@drawable/rvc_ic_upload"
-                        app:iconSize="16dp" />
+                        app:iconGravity="textStart"
+                        app:iconPadding="4dp"
+                        app:iconSize="14dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_tts_manage_models"
+                        style="@style/Widget.InfiniteRvc.TonalPillButton"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="0.85"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minHeight="36dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="管理已下载"
+                        android:textSize="12sp"
+                        app:icon="@drawable/rvc_ic_delete"
+                        app:iconGravity="textStart"
+                        app:iconPadding="4dp"
+                        app:iconSize="14dp" />
                 </LinearLayout>
 
-                <!-- V5 Variant Selector (V5 Turbo 4-step vs V5 Dev 32-step) -->
+                <!-- Model Version Selector (V4 vs V5 Turbo) -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -289,26 +349,26 @@
                     android:textStyle="bold" />
 
                 <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/rvc_chip_group_v5_variant"
+                    android:id="@+id/rvc_chip_group_model_version"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     app:selectionRequired="true"
                     app:singleSelection="true">
 
                     <com.google.android.material.chip.Chip
-                        android:id="@+id/rvc_chip_v5_turbo"
+                        android:id="@+id/rvc_chip_ver_v4"
                         style="@style/Widget.Material3.Chip.Filter"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="V5 Turbo (4步 · 推荐)" />
+                        android:text="V4 · 48kHz" />
 
                     <com.google.android.material.chip.Chip
-                        android:id="@+id/rvc_chip_v5_dev"
+                        android:id="@+id/rvc_chip_ver_v5"
                         style="@style/Widget.Material3.Chip.Filter"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="V5 Dev (32步)" />
+                        android:text="V5 Turbo · 48kHz" />
                 </com.google.android.material.chip.ChipGroup>
 
                 <!-- Inference Accelerator Device Selector -->
@@ -317,7 +377,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:layout_marginBottom="4dp"
-                    android:text="推理后端加速"
+                    android:text="推理后端"
                     android:textColor="@color/rvc_text_primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -344,32 +404,33 @@
                             android:text="自动" />
 
                         <com.google.android.material.chip.Chip
-                            android:id="@+id/rvc_chip_dev_vulkan"
+                            android:id="@+id/rvc_chip_dev_gpu"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Vulkan GPU" />
+                            android:text="GPU" />
 
                         <com.google.android.material.chip.Chip
-                            android:id="@+id/rvc_chip_dev_qnn"
+                            android:id="@+id/rvc_chip_dev_npu"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="QNN NPU" />
+                            android:text="NPU" />
 
                         <com.google.android.material.chip.Chip
                             android:id="@+id/rvc_chip_dev_cpu"
                             style="@style/Widget.Material3.Chip.Filter"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="仅 CPU" />
+                            android:text="CPU" />
                     </com.google.android.material.chip.ChipGroup>
                 </HorizontalScrollView>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Section 3: Reference Audio (3-10s) & Prompt Text (Core for V5 Zero-Shot Cloning) -->
+        <!-- Section 3: Reference Audio (3-10s) & Prompt Text (Core for Zero-Shot Cloning) -->
         <TextView
+            android:id="@+id/rvc_tv_section_ref"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
@@ -378,6 +439,7 @@
             android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
 
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rvc_card_tts_ref"
             style="@style/Widget.InfiniteRvc.Card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -580,7 +642,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Section 4: V5 Sampling, Speed & Split Parameters -->
+        <!-- Section 4: Sampling, Speed & Split Parameters -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -698,7 +760,7 @@
                     </com.google.android.material.chip.ChipGroup>
                 </HorizontalScrollView>
 
-                <!-- Cache-DiT toggle (for V5 Dev 32-step acceleration) -->
+                <!-- Cache-DiT toggle (V4 与 V5 Turbo 共用) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -715,6 +777,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:id="@+id/rvc_tv_tts_cache_dit_title"
                             android:text="启用 Cache-DiT 缓存加速"
                             android:textColor="@color/rvc_text_primary"
                             android:textSize="13sp"
@@ -723,7 +786,8 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="V5 Dev 32步模式下显著提速，近乎无损"
+                            android:id="@+id/rvc_tv_tts_cache_dit_desc"
+                            android:text="采样步数 ≥ 16 时生效；4 步蒸馏模式下自动关闭"
                             android:textColor="@color/rvc_text_secondary"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -737,7 +801,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Section 5: Optional RVC Voice Conversion Pipeline Card (default OFF for V5 zero-shot) -->
+        <!-- Section 5: Optional RVC Voice Conversion Pipeline Card (default OFF for zero-shot) -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -778,7 +842,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="V5 支持零样本直出；仅在需要二次套用 RVC 模型时开启"
+                        android:text="零样本即可直出；仅在需要二次套用 RVC 音色时开启"
                         android:textColor="@color/rvc_text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>

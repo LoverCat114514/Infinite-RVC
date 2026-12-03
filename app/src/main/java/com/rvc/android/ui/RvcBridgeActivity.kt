@@ -10,8 +10,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.View
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import com.rvc.android.R
@@ -26,6 +28,9 @@ import com.rvc.android.env.ParamStore
 import com.rvc.android.log.LogStore
 import com.rvc.android.log.RvcLog
 import com.rvc.android.service.RvcService
+import com.rvc.android.tts.GsvEngine
+import com.rvc.android.tts.GsvStore
+import com.rvc.android.tts.GsvWav
 import com.rvc.android.ui.widget.LogConsole
 import java.io.File
 import java.util.Locale
@@ -181,15 +186,35 @@ class RvcBridgeActivity : RvcMainActivity() {
     }
 
     override fun createTtsCallbacks(): TtsCallbacks = object : TtsCallbacks {
-        override fun onPickVoice(engine: String) {
-            toast("语音合成引擎尚未接入，请等待后续版本")
+        override fun onPickVoice(engine: String) = showTtsModelPicker()
+
+        override fun onSelectVersion(version: String) = selectTtsVersion(version)
+
+        override fun onImportTtsModel() = pickTtsModel()
+
+        override fun onSelectDevice(device: String) {
+            ttsBackend = device
         }
-        override fun onSynthesize(request: TtsRequestUi) {
-            toast("语音合成引擎尚未接入，请等待后续版本")
+
+        override fun onManageTtsModels() = showTtsModelManager()
+
+        override fun onSynthesize(request: TtsRequestUi) = startTtsSynthesis(request)
+
+        override fun onToggleTtsPlay() = toggleTtsPlay()
+
+        override fun onExportTtsResult() = exportTtsResult()
+
+        override fun onSendTtsToCover() = sendTtsToCover()
+
+        override fun onSelectRefAudio() = pickTtsRefAudio()
+
+        override fun onToggleRefAudioPlay() = toggleTtsRefPlay()
+
+        override fun onRemoveRefAudio() {
+            ttsRefAudio = null
+            AudioPlayer.stop()
+            ttsController.renderRefAudio(null, null)
         }
-        override fun onToggleTtsPlay() = Unit
-        override fun onExportTtsResult() = Unit
-        override fun onSendTtsToCover() = Unit
     }
 
     override fun createSettingsCallbacks(): SettingsCallbacks = object : SettingsCallbacks {
@@ -269,9 +294,12 @@ class RvcBridgeActivity : RvcMainActivity() {
             startInstallFlow()
         }
 
-        // 本版本还没有 TTS 后端，顶部那条"功能开发中"提示对老用户是噪音，
-        // 首次启动已经看过一次，之后不再顶在页面上
+        // TTS 后端已接入（GsvTts），不再显示"功能开发中"提示
         ttsController.setPendingBannerVisible(false)
+        // 初始化 TTS 页：显示当前版本与资源状态
+        ttsController.renderVoice(ttsVariant.name.lowercase() + "_default", ttsVariant.label)
+        ttsController.renderLinkedRvcModel(currentModelName)
+        renderTtsReadiness()
 
         // 公告卡片的展开状态跨启动记忆，否则每次进来都要重新点开
         coverController.onNoticeExpandedChanged = { expanded ->
@@ -702,6 +730,14 @@ class RvcBridgeActivity : RvcMainActivity() {
                 val name = displayName(uri) ?: "model.index"
                 val dest = copyToTemp(uri, if (name.endsWith(".index")) name else "$name.index")
                 if (dest != null) uploadIndex(dest)
+            }
+
+            RC_PICK_TTS_REF -> onTtsRefPicked(uri)
+
+            RC_PICK_TTS_MODEL -> {
+                val name = displayName(uri) ?: "voice.pth"
+                val dest = copyToTemp(uri, if (name.endsWith(".pth", true)) name else "$name.pth")
+                if (dest != null) importTtsModel(dest)
             }
 
             RC_PICK_AUDIO -> {
@@ -1844,6 +1880,427 @@ class RvcBridgeActivity : RvcMainActivity() {
         }
     }
 
+    // ==================== GPT-SoVITS 语音合成 ====================
+
+    /** 当前选中的 TTS 版本。 */
+    private var ttsVariant: GsvEngine.Variant = GsvEngine.Variant.V4
+    private var ttsBackend: String = "auto"
+
+    /** 选中的 RVC 音色（翻唱页上传过的 .pth），null 表示不用。 */
+    private var ttsRvcVoice: String? = null
+    private var ttsRvcIndex: File? = null
+
+    /** 参考音频（3~10 秒）。 */
+    private var ttsRefAudio: File? = null
+
+    /** 参考音频对应的文本。 */
+    private var ttsRefText: String = ""
+
+    /** 最近一次合成结果。 */
+    private var ttsResult: File? = null
+
+    /**
+     * 模型与推理后端选择。
+     *
+     * 分两段列：
+     *
+     *  · **底模版本**（V4 / V5 Turbo）—— 决定用哪套 ONNX 图与权重
+     *  · **RVC 音色**（翻唱页上传过的 .pth）—— 合成后做音色转换
+     *
+     * 以前只列底模，导致在翻唱页传过的音色在这里看不到，还得绕回去开
+     * 「应用到翻唱音色」那个开关。现在两件事在同一处选。
+     *
+     * 音色直接从 `modelsDir` 扫，不依赖后端是否在跑 —— TTS 是原生推理，
+     * 不需要 proot 环境就绪。
+     */
+    /**
+     * 刷新 TTS 页顶部的「资源就绪」提示。
+     *
+     * 只关心当前选中的版本：没下就提示还差多少，下好了就把提示收起来。
+     */
+    private fun renderTtsReadiness() {
+        if (GsvTts.isReady(this, ttsVariant)) {
+            ttsController.renderProgress(false, 0, "", "")
+            return
+        }
+        val missing = GsvTts.missingBytes(this, ttsVariant)
+        val size = if (missing > 1024L * 1024 * 1024) {
+            "%.1f GB".format(missing / 1024.0 / 1024 / 1024)
+        } else {
+            "%.0f MB".format(missing / 1024.0 / 1024)
+        }
+        ttsController.renderProgress(
+            false, 0, "资源未就绪", "${ttsVariant.label} 还需下载 $size"
+        )
+    }
+
+    /**
+     * 选择音色。
+     *
+     * 这里**只列角色**（翻唱页上传的 .pth / 可选 index），不再混进 V4 / V5 Turbo
+     * 底模 —— 底模属于「模型模式」，选了哪个版本才去下哪个，混在一起会让人以为
+     * 要先把两个底模都下完。
+     */
+    private fun showTtsModelPicker() {
+        val voices = scanRvcVoices()
+
+        if (voices.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.tts_model_title)
+                .setMessage("还没有可用音色。\n\n先去「翻唱」页上传 .pth 音色模型，这里就能选到了。\n不选也可以合成，会用默认音色。")
+                .setPositiveButton(R.string.action_ok, null)
+                .show()
+            return
+        }
+
+        val items = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+
+        items += if (ttsRvcVoice == null) "● 默认音色（内置参考音频）" else "默认音色（内置参考音频）"
+        actions += {
+            ttsRvcVoice = null
+            ttsRvcIndex = null
+            ttsController.renderVoice(ttsVariant.name.lowercase() + "_default", "默认音色")
+            ttsController.renderLinkedRvcModel(null)
+            ttsController.setApplyRvc(false)
+            toast("已切回默认音色")
+        }
+
+        voices.forEach { voice ->
+            val mark = if (voice.name == ttsRvcVoice) "● " else ""
+            val index = if (voice.index != null) " · 含 index" else ""
+            items += "${mark}${voice.name}$index"
+            actions += { pickTtsRvcVoice(voice) }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.tts_model_title)
+            .setItems(items.toTypedArray()) { _, which -> actions[which].invoke() }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    /**
+     * 切换底模版本。
+     *
+     * 没下载过就先问要不要下（单版本约 2.2GB），不擅自开下载。
+     */
+    private fun selectTtsVersion(version: String) {
+        val v = if (version.equals("v5", true)) GsvEngine.Variant.V5 else GsvEngine.Variant.V4
+        ttsVariant = v
+        val ready = GsvTts.isReady(this, v)
+        if (ready) {
+            ttsController.renderVoice(
+                v.name.lowercase() + "_default",
+                if (ttsRvcVoice != null) ttsRvcVoice!! else "默认音色"
+            )
+            renderTtsReadiness()
+            return
+        }
+        confirmPrepareTts(v)
+    }
+
+    /** 一个 RVC 音色：pth 必需，index 可选。 */
+    private data class RvcVoice(val name: String, val pth: File, val index: File?)
+
+    /**
+     * 扫 `modelsDir` 里的音色。
+     *
+     * 后端约定的文件名是 `<名字>.pth` 配同名 `<名字>.index`（也可能是
+     * `<名字>_index.index`，两种都认）。
+     */
+    private fun scanRvcVoices(): List<RvcVoice> {
+        val dir = EnvPaths.modelsDir(this)
+        if (!dir.isDirectory) return emptyList()
+        val files = dir.listFiles().orEmpty()
+        val indexes = files.filter { it.isFile && it.name.endsWith(".index", true) }
+            .associateBy { it.name.substringBeforeLast('.').removeSuffix("_index") }
+        return files
+            .filter { it.isFile && it.name.endsWith(".pth", true) }
+            .map { pth ->
+                val base = pth.name.substringBeforeLast('.')
+                RvcVoice(base, pth, indexes[base])
+            }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    /** 选中一个 RVC 音色：记住它，并把「应用到翻唱音色」自动打开。 */
+    private fun pickTtsRvcVoice(voice: RvcVoice) {
+        ttsRvcVoice = voice.name
+        ttsRvcIndex = voice.index
+        ttsController.renderLinkedRvcModel(voice.name)
+        // 选了音色就说明要用，别再让用户单独去开开关
+        ttsController.setApplyRvc(true)
+        toast("音色：${voice.name}${if (voice.index != null) "（含 index）" else ""}")
+    }
+
+    /**
+     * 已下载模型管理。
+     *
+     * 每个版本独立占约 2.2GB（sovits 1.53G + 共享 0.31G + vocoder 58M），
+     * 两个版本都装就是 4.4GB。这里让用户看清占用并单独删掉不用的那个，
+     * 而不是只能整个清空。
+     */
+    private fun showTtsModelManager() {
+        val variants = GsvEngine.Variant.entries
+        val labels = variants.map { v ->
+            val bytes = GsvStore.variantBytes(this, v)
+            if (bytes <= 0) "${v.label}（未下载）"
+            else "${v.label}（占用 ${humanSize(bytes)}）"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("已下载的 TTS 模型")
+            .setItems(labels) { _, which ->
+                val v = variants[which]
+                val bytes = GsvStore.variantBytes(this, v)
+                if (bytes <= 0) {
+                    toast("${v.label} 尚未下载")
+                    return@setItems
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("删除 ${v.label}")
+                    .setMessage("将释放 ${humanSize(bytes)}。下次使用需要重新下载。")
+                    .setPositiveButton(R.string.action_delete) { _, _ ->
+                        GsvStore.clearVariant(this, v)
+                        // 引擎里可能还持有会话，必须重建
+                        GsvTts.release()
+                        toast("已删除 ${v.label}")
+                        ttsController.renderVoice(
+                            ttsVariant.name.lowercase() + "_default",
+                            ttsVariant.label
+                        )
+                    }
+                    .setNegativeButton(R.string.action_cancel, null)
+                    .show()
+            }
+            .setNegativeButton(R.string.action_close, null)
+            .show()
+    }
+
+    /** 资源没准备好时提示下载量并确认。 */
+    private fun confirmPrepareTts(variant: GsvEngine.Variant) {
+        val missing = GsvTts.missingBytes(this, variant)
+        val size = if (missing > 1024L * 1024 * 1024) {
+            "%.1f GB".format(missing / 1024.0 / 1024 / 1024)
+        } else {
+            "%.0f MB".format(missing / 1024.0 / 1024)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.tts_download_title, variant.label))
+            .setMessage(getString(R.string.tts_download_body, size))
+            .setPositiveButton(R.string.tts_download_go) { _, _ -> prepareTts(variant) }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun prepareTts(variant: GsvEngine.Variant) {
+        showLogConsoleSheet()
+        GsvTts.prepare(this, variant, object : GsvTts.Listener {
+            override fun onStage(stage: String, percent: Int, message: String) {
+                if (percent >= 0) {
+                    ttsController.renderProgress(true, percent, stage, message)
+                } else {
+                    ttsController.renderProgress(true, 0, stage, message)
+                }
+            }
+
+            override fun onDone(output: GsvTts.Output) {
+                ttsController.renderProgress(false, 100, "准备完成", "")
+                toast(getString(R.string.tts_ready, variant.label))
+            }
+
+            override fun onError(message: String, detail: String?) {
+                ttsController.renderProgress(false, 0, "", "")
+                toast(message)
+            }
+        })
+    }
+
+    /**
+     * TTS 页的「导入模型」。
+     *
+     * 和翻唱页的 `pickModel()` 分开：那条链路会走 `BackendClient.uploadModel`
+     * 把文件 multipart 推给 proot 里的 Flask，要求后端已启动。TTS 是纯原生推理，
+     * 不该被后端状态绑住 —— 直接把 .pth 落到 `modelsDir`，`scanRvcVoices()`
+     * 下次扫盘就能看到，翻唱页也一并可见（两边共用同一个目录）。
+     */
+    private fun importTtsModel(file: File) {
+        val dir = EnvPaths.modelsDir(this).apply { mkdirs() }
+        val base = file.name.substringBeforeLast('.')
+        val dest = File(dir, file.name)
+        try {
+            // 同名直接覆盖，避免出现 a(1).pth 这种扫不到 index 的名字
+            if (dest.exists()) dest.delete()
+            file.copyTo(dest, overwrite = true)
+            file.delete()
+        } catch (e: Exception) {
+            RvcLog.e("ui: import tts model failed", e)
+            file.delete()
+            toast("导入失败：${e.message}")
+            return
+        }
+        toast("已导入音色：$base")
+        // 立刻选中刚导入的这个，省得再点一次
+        scanRvcVoices().firstOrNull { it.name == base }?.let { pickTtsRvcVoice(it) }
+    }
+
+    private fun pickTtsModel() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/octet-stream", "application/x-pytorch", "*/*")
+            )
+        }
+        startActivityForResult(i, RC_PICK_TTS_MODEL)
+    }
+
+    private fun pickTtsRefAudio() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }
+        startActivityForResult(intent, RC_PICK_TTS_REF)
+    }
+
+    private fun onTtsRefPicked(uri: Uri) {
+        val name = displayName(uri) ?: "ref_${System.currentTimeMillis()}.wav"
+        val dest = File(File(EnvPaths.uploadsDir(this), "tts-ref").apply { mkdirs() }, name)
+        runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { input.copyTo(it, 64 * 1024) }
+            }
+        }.onFailure {
+            toast("读取参考音频失败：${it.message}")
+            return
+        }
+        ttsRefAudio = dest
+        val (samples, sr) = runCatching { GsvWav.read(dest) }.getOrNull() ?: (FloatArray(0) to 0)
+        val seconds = if (sr > 0) samples.size.toFloat() / sr else 0f
+        val meta = if (seconds > 0) "%.1f 秒".format(seconds) else null
+        ttsController.renderRefAudio(dest.absolutePath, name, meta)
+
+        if (seconds in 0.1f..0.1f) return
+        if (seconds < 2.5f || seconds > 11f) {
+            toast("参考音频建议 3~10 秒，当前 ${"%.1f".format(seconds)} 秒")
+        }
+        askTtsRefText()
+    }
+
+    /** 参考音频必须配文本，否则 GPT 拿不到音素对齐。 */
+    private fun askTtsRefText() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.tts_ref_text_hint)
+            setText(ttsRefText)
+            setPadding(48, 32, 48, 32)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.tts_ref_text_title)
+            .setMessage(R.string.tts_ref_text_body)
+            .setView(input)
+            .setPositiveButton(R.string.action_ok) { _, _ ->
+                ttsRefText = input.text.toString().trim()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun toggleTtsRefPlay() {
+        val f = ttsRefAudio ?: return
+        AudioPlayer.toggle(f) { playing, error ->
+            if (error != null) toast("播放失败：$error")
+            ttsController.renderRefAudio(f.absolutePath, f.name, null, playing)
+        }
+    }
+
+    private fun startTtsSynthesis(request: TtsRequestUi) {
+        // 参考音频是可选的：没选就用内置默认音色，只在选了音频但没填文本时才追问
+        val ref = ttsRefAudio
+        if (ref != null && ttsRefText.isBlank()) {
+            askTtsRefText()
+            return
+        }
+
+        AudioPlayer.stop()
+        ttsController.renderSynthesizing(true)
+        ttsController.renderResult(false)
+
+        GsvTts.synthesize(
+            context = this,
+            text = request.text,
+            variant = ttsVariant,
+            refAudio = ref,
+            refText = ttsRefText,
+            speed = request.rate.toDouble(),
+            steps = request.sampleSteps,
+            backend = ttsBackend,
+            cacheDit = request.cacheDit,
+            listener = object : GsvTts.Listener {
+                override fun onStage(stage: String, percent: Int, message: String) {
+                    ttsController.renderProgress(true, percent.coerceIn(0, 100), stage, message)
+                }
+
+                override fun onDone(output: GsvTts.Output) {
+                    ttsResult = output.file
+                    ttsController.renderSynthesizing(false)
+                    ttsController.renderProgress(false, 100, "完成", "")
+                    ttsController.renderResult(
+                        visible = true,
+                        title = getString(
+                            R.string.tts_result_title,
+                            "%.1f".format(output.seconds),
+                            output.elapsedMs / 1000
+                        ),
+                    )
+                }
+
+                override fun onError(message: String, detail: String?) {
+                    ttsController.renderSynthesizing(false)
+                    ttsController.renderProgress(false, 0, "", "")
+                    toast(message)
+                }
+            },
+        )
+    }
+
+    private fun toggleTtsPlay() {
+        val f = ttsResult ?: return
+        AudioPlayer.toggle(f) { playing, error ->
+            if (error != null) toast("播放失败：$error")
+            ttsController.renderResult(true, playing = playing)
+        }
+    }
+
+    private fun exportTtsResult() {
+        val f = ttsResult
+        if (f == null || !f.isFile) {
+            toast(getString(R.string.tts_no_result))
+            return
+        }
+        shareFile(f, "audio/wav", getString(R.string.tts_export_title))
+    }
+
+    /** 把 TTS 结果送到翻唱页当输入音频。 */
+    private fun sendTtsToCover() {
+        val f = ttsResult
+        if (f == null || !f.isFile) {
+            toast(getString(R.string.tts_no_result))
+            return
+        }
+        val dest = File(EnvPaths.uploadsDir(this), f.name)
+        runCatching { f.copyTo(dest, overwrite = true) }
+            .onFailure {
+                toast("复制失败：${it.message}")
+                return
+            }
+        selectedAudio = dest
+        coverController.renderSelectedAudio(dest.name, humanSize(dest.length()))
+        selectTab(MainTab.COVER)
+        toast(getString(R.string.tts_sent_to_cover))
+    }
+
     // ==================== 存储权限 ====================
 
     /** 导出成品到 /sdcard/RVC/ 需要传统存储权限（targetSdk=28 走运行时授权）。 */
@@ -1877,5 +2334,7 @@ class RvcBridgeActivity : RvcMainActivity() {
         const val RC_PICK_AUDIO = 1002
         const val RC_PERM = 1003
         const val RC_PICK_INDEX = 1004
+        const val RC_PICK_TTS_REF = 1005
+        const val RC_PICK_TTS_MODEL = 1006
     }
 }
