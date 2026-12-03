@@ -48,6 +48,8 @@ class SettingsTabController(
         root.findViewById<View>(R.id.rvc_btn_set_history).setOnClickListener { callbacks.onOpenHistory() }
         root.findViewById<View>(R.id.rvc_btn_clean_audio_cache).setOnClickListener { callbacks.onCleanAudioCache() }
         root.findViewById<View>(R.id.rvc_btn_clean_orphans).setOnClickListener { callbacks.onCleanOrphans() }
+        root.findViewById<View>(R.id.rvc_btn_storage_detail)
+            .setOnClickListener { callbacks.onOpenStorageDetail() }
         root.findViewById<View>(R.id.rvc_set_row_theme).setOnClickListener { showThemeDialog() }
         switchDynamicColor.setOnCheckedChangeListener { _, isChecked ->
             callbacks.onToggleDynamicColor(isChecked)
@@ -95,10 +97,11 @@ class SettingsTabController(
 
             when {
                 pkg.downloading -> {
-                    btn.text = "${pkg.progress}%"
+                    btn.text = if (pkg.progressUnknown) "处理中…" else "${pkg.progress}%"
                     btn.isEnabled = false
                     progress.visibility = View.VISIBLE
-                    progress.setProgressCompat(pkg.progress, true)
+                    progress.isIndeterminate = pkg.progressUnknown
+                    if (!pkg.progressUnknown) progress.setProgressCompat(pkg.progress, true)
                 }
                 pkg.installed -> {
                     btn.text = "已安装"
@@ -112,8 +115,25 @@ class SettingsTabController(
                     btn.setOnClickListener { callbacks.onInstallOptionalPkg(pkg.id) }
                 }
             }
+            row.tag = pkg.id
             pkgsContainer.addView(row)
         }
+    }
+
+    /**
+     * 只刷新某一行正在下载的进度，不重建整个列表。
+     *
+     * 列表重建会把滚动位置弹回去，用户在设置页往下看时体验很差。
+     */
+    fun updateOptionalProgress(pkgId: String, percent: Int, unknown: Boolean) {
+        val row = pkgsContainer.findViewWithTag<View>(pkgId) ?: return
+        val btn = row.findViewById<MaterialButton>(R.id.rvc_pkg_action_btn)
+        val progress = row.findViewById<LinearProgressIndicator>(R.id.rvc_pkg_progress)
+        btn.text = if (unknown) "处理中…" else "${percent}%"
+        btn.isEnabled = false
+        progress.visibility = View.VISIBLE
+        progress.isIndeterminate = unknown
+        if (!unknown) progress.setProgressCompat(percent, true)
     }
 
     fun renderStorage(storage: StorageUi) {

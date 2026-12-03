@@ -172,17 +172,4 @@
 
     <!-- GPT-SoVITS 语音合成 -->
     <string name="action_ok">确定</string>
-    <string name="tts_model_title">选择合成模型</string>
-    <string name="tts_download_title">下载 %1$s 资源</string>
-    <string name="tts_download_body">需要下载约 %1$s 的模型权重，并转换为手机推理格式。\n\n建议在 Wi-Fi 下进行，全程约 5-15 分钟。中断后可以继续，不会重复下载。</string>
-    <string name="tts_download_go">开始下载</string>
-    <string name="tts_ready">%1$s 资源已就绪</string>
-    <string name="tts_need_ref">请先选择 3~10 秒参考音频</string>
-    <string name="tts_ref_text_title">参考音频的文本</string>
-    <string name="tts_ref_text_body">请填写参考音频里说的话，必须完全一致。这段文本用于对齐音素，填错会明显影响相似度。</string>
-    <string name="tts_ref_text_hint">例：今天天气不错，我们出去走走吧。</string>
-    <string name="tts_result_title">合成完成：%1$s 秒音频，用时 %2$d 秒</string>
-    <string name="tts_no_result">还没有合成结果</string>
-    <string name="tts_sent_to_cover">已送到翻唱页，可直接开始转换</string>
-    <string name="tts_export_title">导出合成音频</string>
 </resources>

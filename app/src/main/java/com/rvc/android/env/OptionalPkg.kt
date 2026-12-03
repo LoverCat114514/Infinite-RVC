@@ -40,6 +40,13 @@ object OptionalPkg {
 
         /** 联网下载的模型权重，落到 app 工作目录。 */
         REMOTE_FILE,
+
+        /**
+         * 联网下载的归档包（.tar.xz），解压到 app 私有目录下的某个子目录。
+         *
+         * 与 [REMOTE_FILE] 的区别：那个是单个文件、落地即用；这个是一个目录里
+         * 的一组文件，下完要解压，判定"已装好"也要看目录内容而不是单个文件长度。
+         */
     }
 
     /**
@@ -177,21 +184,25 @@ object OptionalPkg {
     /**
      * ONNX 资产的下载源。
      *
-     * GitHub Release 直链在国内时通时不通，所以反代排在前面；
-     * 三家反代实测对 Range 请求都返回 206，断点续传可用。
+     * GitHub Release 直链在国内时通时不通，所以反代排在前面。顺序按构建机
+     * 2026-12-03 串行实测的 1MB 分片速度排（gh-proxy.com 0.9MB/s >
+     * gh-proxy.org 0.5MB/s > ghfast.top 0.3MB/s > ghproxy.net 0.15MB/s），
+     * 全部返回 206，断点续传可用。直连最后兜底。
      */
     private fun onnxUrls(fileName: String): List<String> {
         val direct =
             "https://github.com/LoverCat114514/Infinite-RVC/releases/download/onnx-hubert-v1/$fileName"
         return listOf(
+            "https://gh-proxy.com/$direct",
+            "https://gh-proxy.org/$direct",
             "https://ghfast.top/$direct",
             "https://ghproxy.net/$direct",
-            "https://gh-proxy.com/$direct",
             direct,
         )
     }
 
-    val ALL = listOf(PARSELMOUTH, HUBERT, RMVPE, HUBERT_ONNX_V1, HUBERT_ONNX_V2)
+    val ALL =
+        listOf(PARSELMOUTH, HUBERT, RMVPE, HUBERT_ONNX_V1, HUBERT_ONNX_V2)
 
     /** 已装上的 ONNX 加速模型（可能 0、1 或 2 个）。 */
     fun installedOnnx(context: Context): List<Pkg> =
@@ -230,6 +241,15 @@ object OptionalPkg {
     interface Listener {
         /** 进度提示（主线程外的调用方自行切线程）。 */
         fun onLog(line: String) = Unit
+
+        /**
+         * 进度变化。
+         *
+         * @param percent 0..100；总长度未知时为 -1（此时只能看 [detail] 里的已下载量）
+         * @param detail  形如 "12.3 / 25.7 MB · 6.8 MB/s" 的可直接显示的文案
+         */
+        fun onProgress(percent: Int, detail: String) = Unit
+
         fun onDone(success: Boolean, message: String) {}
     }
 
@@ -238,6 +258,47 @@ object OptionalPkg {
 
     @Volatile
     private var running: String? = null
+
+    /** 当前进度，供界面随时取（不依赖回调时机）。 */
+    @Volatile
+    private var progressPct: Int = 0
+
+    @Volatile
+    private var progressDetail: String = ""
+
+    /**
+     * 只观察进度，不发起安装。
+     *
+     * [install] 的 listener 只在真正开始安装那一次有效；已经在下的时候再进
+     * 抽屉就只能靠这个挂上去，否则进度条是死的。
+     */
+    fun addObserver(listener: Listener) {
+        observers.addIfAbsent(listener)
+    }
+
+    fun removeObserver(listener: Listener) {
+        observers.remove(listener)
+    }
+
+    /** 界面轮询用：拿当前进度快照。没有任务在跑时返回 null。 */
+    fun progressSnapshot(): Pair<Int, String>? =
+        if (running == null) null else progressPct to progressDetail
+
+    /**
+     * 上报进度。
+     *
+     * 只广播不落盘 —— 进度一秒能变好几次，写进日志通道会把有用的行冲掉。
+     */
+    private fun reportProgress(percent: Int, detail: String) {
+        progressPct = percent
+        progressDetail = detail
+        for (l in observers) {
+            try {
+                l.onProgress(percent, detail)
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun isInstalling(id: String): Boolean = running == id
 
@@ -366,8 +427,20 @@ object OptionalPkg {
             context.assets.open(assetPath).use { raw ->
                 org.tukaani.xz.XZInputStream(raw).use { xz ->
                     val tmp = File(destDir, "$fileName.tmp")
+                    var done = 0L
+                    var lastReport = 0L
                     tmp.outputStream().buffered(256 * 1024).use { out ->
-                        xz.copyTo(out, 256 * 1024)
+                        val buf = ByteArray(256 * 1024)
+                        var read: Int
+                        while (xz.read(buf).also { read = it } > 0) {
+                            out.write(buf, 0, read)
+                            done += read
+                            if (done - lastReport >= 4L * 1024 * 1024) {
+                                lastReport = done
+                                // 内置模块的总量要解完才知道，只能报已解出多少
+                                reportProgress(-1, "解压中 %.1f MB".format(done / 1048576.0))
+                            }
+                        }
                     }
                     if (!tmp.renameTo(dest)) {
                         tmp.copyTo(dest, overwrite = true)
@@ -555,6 +628,9 @@ object OptionalPkg {
 
                         var written = if (resp.code == 206) localLen else 0L
                         var lastReport = 0L
+                        var lastLog = 0L
+                        val tickStart = System.currentTimeMillis()
+                        val tickBytes = written
                         FileOutputStream(part, resp.code == 206).use { out ->
                             body.byteStream().use { input ->
                                 val buf = ByteArray(256 * 1024)
@@ -562,13 +638,28 @@ object OptionalPkg {
                                 while (input.read(buf).also { read = it } > 0) {
                                     out.write(buf, 0, read)
                                     written += read
-                                    // 节流到每 4MB 一条，避免上万条日志把通道刷满
-                                    if (written - lastReport >= 4L * 1024 * 1024) {
+                                    // 进度条要跟手：每 512KB 上报一次（26MB 的包约 50 次，
+                                    // 对 UI 线程毫无压力）。日志另算，4MB 一条足够。
+                                    if (written - lastReport >= 512L * 1024) {
                                         lastReport = written
-                                        val pct = if (total > 0) written * 100 / total else -1
+                                        val pct = if (total > 0) {
+                                            (written * 100 / total).toInt().coerceIn(0, 100)
+                                        } else {
+                                            -1
+                                        }
+                                        val elapsed = System.currentTimeMillis() - tickStart
+                                        val speed = if (elapsed > 200) {
+                                            (written - tickBytes) * 1000 / elapsed
+                                        } else {
+                                            0L
+                                        }
+                                        reportProgress(pct, downloadDetail(written, total, speed))
+                                    }
+                                    if (written - lastLog >= 4L * 1024 * 1024) {
+                                        lastLog = written
                                         LogStore.optional.append(
                                             "[optional] 已下载 ${written / 1048576} MB" +
-                                                if (pct >= 0) "（$pct%）" else ""
+                                                if (total > 0) "（${written * 100 / total}%）" else ""
                                         )
                                     }
                                 }
@@ -590,6 +681,19 @@ object OptionalPkg {
                 }
             }
         }
+    }
+
+    /**
+     * 进度文案：已下载 / 总长 · 速度。
+     *
+     * 速度是按本次连接算的，续传后从头计 —— 反正用户关心的是"现在快不快"。
+     * 总长未知（服务器不给 Content-Length）时就只报已下载量，不编个百分比。
+     */
+    private fun downloadDetail(done: Long, total: Long, speed: Long): String {
+        val a = "%.1f".format(done / 1048576.0)
+        val b = if (total > 0) " / %.1f MB".format(total / 1048576.0) else " MB"
+        val v = if (speed > 0) " · %.1f MB/s".format(speed / 1048576.0) else ""
+        return "$a$b$v"
     }
 
     private fun broadcast(message: String, success: Boolean) {

@@ -17,16 +17,25 @@
             android:layout_weight="1"
             android:orientation="vertical">
 
+            <!--
+                标题必须让位：name 用 0dp+weight=1 并单行省略，size 才不会被挤成
+                一列竖排的单字（那看起来就像一条黑线加一堆错字）。
+                之前两个都是 wrap_content，长标题「HuBERT 特征提取权重（必需）」
+                把整行宽度吃光，size 只剩几个像素。
+            -->
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/rvc_pkg_name"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:text="HuBERT Base"
                     android:textColor="@color/rvc_text_primary"
                     android:textSize="14sp"
@@ -36,7 +45,8 @@
                     android:id="@+id/rvc_pkg_size"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="8dp"
+                    android:maxLines="1"
                     android:text="181 MB"
                     android:textColor="@color/rvc_text_tertiary"
                     android:textSize="11sp" />
@@ -44,7 +54,7 @@
 
             <TextView
                 android:id="@+id/rvc_pkg_desc"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="基础特征提取权重"

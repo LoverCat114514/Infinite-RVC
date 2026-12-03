@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@color/rvc_bg_canvas"
@@ -36,6 +37,49 @@
             android:minHeight="34dp"
             android:text="导出诊断报告"
             android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- 进度条：下载/解压时显示，跑完自动收起 -->
+    <LinearLayout
+        android:id="@+id/rvc_sheet_progress_box"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/rvc_sheet_progress_detail"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textColor="@color/rvc_text_secondary"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/rvc_sheet_progress_pct"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:textColor="@color/rvc_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/rvc_sheet_progress_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:max="100"
+            app:trackCornerRadius="3dp"
+            app:trackThickness="6dp" />
     </LinearLayout>
 
     <!-- Mount existing com.rvc.android.ui.widget.LogConsole inside this FrameLayout -->

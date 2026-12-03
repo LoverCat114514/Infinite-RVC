@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Bottom Navigation & Page Titles (3 Tabs) -->
+    <!-- Bottom Navigation & Page Titles (2 Tabs) -->
     <string name="rvc_nav_cover">翻唱</string>
-    <string name="rvc_nav_tts">GPT-SoVITS</string>
     <string name="rvc_nav_settings">设置</string>
 
     <!-- Status Pills -->
@@ -27,21 +26,6 @@
     <string name="rvc_cover_history">作品历史</string>
     <string name="rvc_cover_save_preset">存为预设</string>
     <string name="rvc_cover_reset_params">重置</string>
-
-    <!-- GPT-SoVITS TTS Tab -->
-    <string name="rvc_tts_section_input">合成文本与语种</string>
-    <string name="rvc_tts_section_model">模型与推理后端</string>
-    <string name="rvc_tts_section_ref">参考音频与提示文本</string>
-    <string name="rvc_tts_section_voice">采样与语速参数</string>
-    <string name="rvc_tts_section_rvc">RVC 音色联动（可选）</string>
-    <string name="rvc_tts_input_hint">输入需要合成语音的文本内容，支持中/英/日/韩/粤混排…</string>
-    <string name="rvc_tts_prompt_hint">输入参考音频对应的准确文本内容（可提升克隆相似度）…</string>
-    <string name="rvc_tts_select_ref_audio">点击选择 3–10 秒干声参考音频</string>
-    <string name="rvc_tts_ref_audio_hint">建议无背景音乐、吐字清晰的 WAV / MP3 / FLAC 片段</string>
-    <string name="rvc_tts_enable_rvc">合成后自动套用 RVC 音色</string>
-    <string name="rvc_tts_start">开始合成</string>
-    <string name="rvc_tts_send_to_cover">发到翻唱</string>
-    <string name="rvc_tts_pending_notice">语音合成引擎尚未接入，本页参数与回调接口已就绪，接入后调用 setPendingBannerVisible(false) 即可隐藏本提示。</string>
 
     <!-- Settings Tab -->
     <string name="rvc_settings_section_env">运行环境与服务</string>

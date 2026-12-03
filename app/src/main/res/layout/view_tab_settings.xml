@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/rvc_settings_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -268,11 +269,8 @@
                 android:id="@+id/rvc_optional_pkgs_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:divider="@color/rvc_divider"
-                android:dividerHeight="1dp"
                 android:orientation="vertical"
-                android:padding="6dp"
-                android:showDividers="middle" />
+                android:padding="6dp" />
         </com.google.android.material.card.MaterialCardView>
 
         <!-- Section 3: Storage & History Management -->
@@ -372,6 +370,22 @@
                         android:text="清孤儿文件"
                         android:textSize="12sp" />
                 </LinearLayout>
+
+                <!--
+                  存储明细：把 rvc-env/ 下每个子目录都量出来。
+                  上面两行数字只覆盖了上传/成品，而真正的大头
+                  （rootfs 解包、Python 后端、下载中转、旧版本残留）
+                  全看不见 —— 用户算不清自己几个 G 花在哪了。
+                -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/rvc_btn_storage_detail"
+                    style="@style/Widget.InfiniteRvc.TonalPillButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="6dp"
+                    android:text="查看存储明细"
+                    android:textSize="12sp" />
+
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

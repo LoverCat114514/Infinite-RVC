@@ -28,14 +28,12 @@ import com.rvc.android.R
 
 /**
  * Infinite-RVC 新版主外壳 Activity（纯 UI 层实现）。
- * 底部悬浮胶囊导航栏固定为 3 项：翻唱 / TTS / 设置。
- * 接入现有项目时，可继承本类或通过公开的 coverController / ttsController / settingsController 绑定业务。
+ * 底部悬浮胶囊导航栏固定为 2 项：翻唱 / 设置。
+ * 接入现有项目时，可继承本类或通过公开的 coverController / settingsController 绑定业务。
  */
 open class RvcMainActivity : AppCompatActivity() {
 
     lateinit var coverController: CoverTabController
-        private set
-    lateinit var ttsController: TtsTabController
         private set
     lateinit var settingsController: SettingsTabController
         private set
@@ -47,7 +45,6 @@ open class RvcMainActivity : AppCompatActivity() {
     private lateinit var updateDot: View
 
     private lateinit var tabCoverView: View
-    private lateinit var tabTtsView: View
     private lateinit var tabSettingsView: View
     private lateinit var installOverlay: View
 
@@ -58,15 +55,12 @@ open class RvcMainActivity : AppCompatActivity() {
     private var dockMoved = false
     private var dockDownX = 0f
     private var dockHoverIndex = 0
-    private val navColorAnimators = arrayOfNulls<ValueAnimator>(3)
+    private val navColorAnimators = arrayOfNulls<ValueAnimator>(2)
     private lateinit var navCover: View
-    private lateinit var navTts: View
     private lateinit var navSettings: View
     private lateinit var navIconCover: ImageView
-    private lateinit var navIconTts: ImageView
     private lateinit var navIconSettings: ImageView
     private lateinit var navLabelCover: TextView
-    private lateinit var navLabelTts: TextView
     private lateinit var navLabelSettings: TextView
 
     private var currentTab: MainTab = MainTab.COVER
@@ -74,13 +68,11 @@ open class RvcMainActivity : AppCompatActivity() {
     private var onInstallRetry: (() -> Unit)? = null
 
     private val coverCallbacks: CoverCallbacks by lazy { createCoverCallbacks() }
-    private val ttsCallbacks: TtsCallbacks by lazy { createTtsCallbacks() }
     private val settingsCallbacks: SettingsCallbacks by lazy { createSettingsCallbacks() }
     protected val historyCallbacks: HistoryCallbacks by lazy { createHistoryCallbacks() }
 
     // 宿主可覆写以下工厂方法接入现有业务模块
     protected open fun createCoverCallbacks(): CoverCallbacks = EmptyCoverCallbacks
-    protected open fun createTtsCallbacks(): TtsCallbacks = EmptyTtsCallbacks
     protected open fun createSettingsCallbacks(): SettingsCallbacks = EmptySettingsCallbacks
     protected open fun createHistoryCallbacks(): HistoryCallbacks = EmptyHistoryCallbacks
     protected open fun onAttachLogConsole(container: FrameLayout) = Unit
@@ -100,7 +92,6 @@ open class RvcMainActivity : AppCompatActivity() {
         coverController = CoverTabController(this, tabCoverView, coverCallbacks) {
             showModelPickerSheet(availableModels)
         }
-        ttsController = TtsTabController(this, tabTtsView, ttsCallbacks)
         settingsController = SettingsTabController(this, tabSettingsView, settingsCallbacks)
 
         selectTab(MainTab.COVER, animate = false)
@@ -125,7 +116,6 @@ open class RvcMainActivity : AppCompatActivity() {
         updateDot = findViewById(R.id.rvc_update_dot)
 
         tabCoverView = findViewById(R.id.rvc_tab_cover)
-        tabTtsView = findViewById(R.id.rvc_tab_tts)
         tabSettingsView = findViewById(R.id.rvc_tab_settings)
         installOverlay = findViewById(R.id.rvc_install_overlay)
 
@@ -133,26 +123,21 @@ open class RvcMainActivity : AppCompatActivity() {
         navItemsRow = findViewById(R.id.rvc_nav_items_row)
         navIndicator = findViewById(R.id.rvc_nav_indicator)
         navCover = findViewById(R.id.rvc_nav_item_cover)
-        navTts = findViewById(R.id.rvc_nav_item_tts)
         navSettings = findViewById(R.id.rvc_nav_item_settings)
         navIconCover = findViewById(R.id.rvc_nav_icon_cover)
-        navIconTts = findViewById(R.id.rvc_nav_icon_tts)
         navIconSettings = findViewById(R.id.rvc_nav_icon_settings)
         navLabelCover = findViewById(R.id.rvc_nav_label_cover)
-        navLabelTts = findViewById(R.id.rvc_nav_label_tts)
         navLabelSettings = findViewById(R.id.rvc_nav_label_settings)
 
         // 底栏现在整块是一个手势区域（长按拖动 + 单击），子项不再各自 clickable。
         // 但读屏用户没法做"长按拖动"，双击也落不到具体 Tab 上，
-        // 所以开启 TalkBack 时退回最朴素的三段点击，手势整套不装。
+        // 所以开启 TalkBack 时退回最朴素的分段点击，手势整套不装。
         val touchExploration = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
             ?.isTouchExplorationEnabled == true
         if (touchExploration) {
             navCover.isClickable = true
-            navTts.isClickable = true
             navSettings.isClickable = true
             navCover.setOnClickListener { selectTab(MainTab.COVER, animate = true) }
-            navTts.setOnClickListener { selectTab(MainTab.TTS, animate = true) }
             navSettings.setOnClickListener { selectTab(MainTab.SETTINGS, animate = true) }
         } else {
             setupDockDragAndTapGestures()
@@ -195,7 +180,7 @@ open class RvcMainActivity : AppCompatActivity() {
     @SuppressLint("ClickableViewAccessibility")
     private fun setupDockDragAndTapGestures() {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        val tabs = arrayOf(MainTab.COVER, MainTab.TTS, MainTab.SETTINGS)
+        val tabs = arrayOf(MainTab.COVER, MainTab.SETTINGS)
         val longPressRunnable = Runnable {
             if (!dockDragging) {
                 dockDragging = true
@@ -208,9 +193,9 @@ open class RvcMainActivity : AppCompatActivity() {
             val rowWidth = navItemsRow.width
             if (rowWidth <= 0) return@setOnTouchListener false
             val padStart = bottomDock.paddingLeft.toFloat()
-            val tabWidth = rowWidth / 3f
+            val tabWidth = rowWidth / 2f
             val localX = (event.x - padStart).coerceIn(0f, rowWidth.toFloat())
-            val hoveredIdx = (localX / tabWidth).toInt().coerceIn(0, 2)
+            val hoveredIdx = (localX / tabWidth).toInt().coerceIn(0, 1)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -280,8 +265,7 @@ open class RvcMainActivity : AppCompatActivity() {
 
     private fun tabIndex(tab: MainTab): Int = when (tab) {
         MainTab.COVER -> 0
-        MainTab.TTS -> 1
-        MainTab.SETTINGS -> 2
+        MainTab.SETTINGS -> 1
     }
 
     fun selectTab(tab: MainTab, animate: Boolean = true, forceSnap: Boolean = false) {
@@ -290,10 +274,9 @@ open class RvcMainActivity : AppCompatActivity() {
 
         val targetView = when (tab) {
             MainTab.COVER -> tabCoverView
-            MainTab.TTS -> tabTtsView
             MainTab.SETTINGS -> tabSettingsView
         }
-        listOf(tabCoverView, tabTtsView, tabSettingsView).forEach { v ->
+        listOf(tabCoverView, tabSettingsView).forEach { v ->
             v.animate().cancel()
             if (v === targetView) {
                 v.visibility = View.VISIBLE
@@ -315,7 +298,6 @@ open class RvcMainActivity : AppCompatActivity() {
 
         val titleRes = when (tab) {
             MainTab.COVER -> R.string.rvc_nav_cover
-            MainTab.TTS -> R.string.rvc_nav_tts
             MainTab.SETTINGS -> R.string.rvc_nav_settings
         }
         if (animate && changed) {
@@ -334,7 +316,7 @@ open class RvcMainActivity : AppCompatActivity() {
     private fun syncIndicatorGeometry(animate: Boolean) {
         val rowWidth = navItemsRow.width
         if (rowWidth <= 0) return
-        val tabWidth = rowWidth / 3
+        val tabWidth = rowWidth / 2
         if (navIndicator.layoutParams.width != tabWidth) {
             navIndicator.layoutParams = navIndicator.layoutParams.apply { width = tabWidth }
         }
@@ -356,9 +338,9 @@ open class RvcMainActivity : AppCompatActivity() {
     }
 
     private fun updateNavColorsOnly(activeIdx: Int, animate: Boolean, bounceActive: Boolean = false) {
-        val icons = arrayOf(navIconCover, navIconTts, navIconSettings)
-        val labels = arrayOf(navLabelCover, navLabelTts, navLabelSettings)
-        for (i in 0..2) {
+        val icons = arrayOf(navIconCover, navIconSettings)
+        val labels = arrayOf(navLabelCover, navLabelSettings)
+        for (i in 0..1) {
             styleNavItem(i, icons[i], labels[i], i == activeIdx, animate, bounceActive && i == activeIdx)
         }
     }
@@ -509,14 +491,6 @@ open class RvcMainActivity : AppCompatActivity() {
         override fun onSeekResult(progress: Int) = Unit
         override fun onDownloadResult(outputFilename: String) = Unit
         override fun onConvertAgain() = Unit
-    }
-
-    private object EmptyTtsCallbacks : TtsCallbacks {
-        override fun onPickVoice(engine: String) = Unit
-        override fun onSynthesize(request: TtsRequestUi) = Unit
-        override fun onToggleTtsPlay() = Unit
-        override fun onExportTtsResult() = Unit
-        override fun onSendTtsToCover() = Unit
     }
 
     private object EmptySettingsCallbacks : SettingsCallbacks {

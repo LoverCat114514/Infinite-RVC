@@ -1,9 +1,9 @@
 {
-  "versionName": "0.0.11",
-  "versionCode": 11,
-  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.11/Infinite-RVC-v0.0.11.apk",
-  "sha256": "af942a24019321be806eaaca6905641cce7a1c8ee28d4fb9ebff2b5494eb4087",
-  "size": 9557177,
+  "versionName": "0.0.12",
+  "versionCode": 12,
+  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.12/Infinite-RVC-v0.0.12.apk",
+  "sha256": "9f2d6cbbf36ae0894a07f90b356e1799a6183d58d121b1c3dfdea9db1c47cd15",
+  "size": 9544889,
   "mandatory": false,
-  "notes": "语音合成页接入 GPT-SoVITS V5 参数面板：语种选择、V5 Turbo/Dev 模式、推理后端选择、参考音频与提示文本、采样步数/Temperature/Top-K/Top-P、切分策略、合成进度卡。合成引擎尚未接入"
+  "notes": "移除 GPT-SoVITS 语音合成整条链路（TTS 页、onnxruntime 依赖、QNN/NPU 探测、gsv 资源），底栏回到「翻唱 / 设置」两页；安装包从 42MB 降到 9.5MB。"
 }

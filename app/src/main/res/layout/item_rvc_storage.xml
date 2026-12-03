@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="14dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="10dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/rvc_item_storage_label"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/rvc_text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                tools:text="TTS 图与权重" />
+
+            <TextView
+                android:id="@+id/rvc_item_storage_size"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:maxLines="1"
+                android:textColor="@color/rvc_primary"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                tools:text="3.1 GB" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/rvc_item_storage_detail"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="@color/rvc_text_secondary"
+            android:textSize="11sp"
+            tools:text="GPT-SoVITS V4/V5 的 onnx 与 bin · 42 个文件" />
+    </LinearLayout>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/rvc_item_storage_action"
+        style="@style/Widget.InfiniteRvc.TonalPillButton"
+        android:layout_width="wrap_content"
+        android:layout_height="32dp"
+        android:layout_marginStart="8dp"
+        android:minHeight="32dp"
+        android:minWidth="56dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:text="清理"
+        android:textSize="11sp" />
+</LinearLayout>
