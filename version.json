@@ -1,9 +1,9 @@
 {
-  "versionName": "0.0.10",
-  "versionCode": 10,
-  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.10/Infinite-RVC-v0.0.10.apk",
-  "sha256": "718efb076ee77d06df0b4a5353c003281a2d545f48b345a3d5441f5d7ed38c71",
-  "size": 9553081,
+  "versionName": "0.0.11",
+  "versionCode": 11,
+  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.11/Infinite-RVC-v0.0.11.apk",
+  "sha256": "af942a24019321be806eaaca6905641cce7a1c8ee28d4fb9ebff2b5494eb4087",
+  "size": 9557177,
   "mandatory": false,
-  "notes": "全新 Material3 三 Tab 界面：底部胶囊导航支持长按拖动跟手、公告即时展开、设置页新增 GitHub 入口；修复自动删除输入后界面状态残留、重新安装环境会重下 rootfs、TalkBack 无法操作底栏"
+  "notes": "语音合成页接入 GPT-SoVITS V5 参数面板：语种选择、V5 Turbo/Dev 模式、推理后端选择、参考音频与提示文本、采样步数/Temperature/Top-K/Top-P、切分策略、合成进度卡。合成引擎尚未接入"
 }
