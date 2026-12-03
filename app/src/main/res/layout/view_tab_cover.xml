@@ -1,0 +1,1081 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rvc_cover_scroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:clipToPadding="false"
+    android:paddingStart="@dimen/rvc_page_padding"
+    android:paddingEnd="@dimen/rvc_page_padding"
+    android:paddingTop="4dp"
+    android:paddingBottom="@dimen/rvc_dock_bottom_clearance">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <!-- Dependency Missing Banner (maps to dependencyBanner / btnFixDependency) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rvc_dependency_banner"
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/rvc_status_warn_bg"
+            app:strokeColor="@color/rvc_status_warn">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/rvc_dep_title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="缺少必需组件"
+                        android:textColor="@color/rvc_status_warn"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/rvc_dep_desc"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="请先下载 HuBERT 基础权重后再进行翻唱转换"
+                        android:textColor="@color/rvc_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/rvc_btn_fix_dependency"
+                    style="@style/Widget.InfiniteRvc.TonalPillButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:text="立即修复"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Collapsible Notice & Parameter Guide Card (Zero-shadow-lag height animation + clean line breaks) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rvc_notice_card"
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap"
+            android:stateListAnimator="@null"
+            app:cardElevation="0dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/rvc_notice_header"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="14dp">
+
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/rvc_ic_info"
+                        app:tint="@color/rvc_primary" />
+
+                    <TextView
+                        android:id="@+id/rvc_notice_title"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:text="@string/rvc_notice_title_default"
+                        android:textColor="@color/rvc_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/rvc_notice_toggle_hint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="展开"
+                        android:textColor="@color/rvc_text_tertiary"
+                        android:textSize="12sp" />
+
+                    <ImageView
+                        android:id="@+id/rvc_notice_chevron"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_marginStart="4dp"
+                        android:rotation="90"
+                        android:src="@drawable/rvc_ic_chevron_right"
+                        app:tint="@color/rvc_text_tertiary" />
+                </LinearLayout>
+
+                <!-- Clipped expandable container driven directly by fast ValueAnimator -->
+                <LinearLayout
+                    android:id="@+id/rvc_notice_body_container"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:clipChildren="true"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="14dp"
+                        android:layout_marginEnd="14dp"
+                        android:background="@color/rvc_divider" />
+
+                    <!-- Dynamic remote announcement slot (shown when renderNotice(body=...) is called) -->
+                    <TextView
+                        android:id="@+id/rvc_notice_body"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:lineSpacingMultiplier="1.3"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:paddingTop="12dp"
+                        android:paddingBottom="14dp"
+                        android:textColor="@color/rvc_text_secondary"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+
+                    <!-- Structured Built-in Usage Guide & Parameter Explanations -->
+                    <LinearLayout
+                        android:id="@+id/rvc_notice_structured_guide"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:paddingTop="12dp"
+                        android:paddingBottom="14dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="快速上手"
+                            android:textColor="@color/rvc_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="1. 导入模型：在「声音模型」导入 .pth 权重，如有 .index 索引建议一并绑定以提升音色还原度。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="2. 选择音频：导入干声或已分离伴奏的人声（WAV / MP3 / FLAC / M4A）。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="3. 调整参数：按原唱与目标音色性别设置「变调」，其余参数首次使用保持默认即可。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="4. 开始翻唱：点击底部按钮本地离线推理，完成后可直接试听或导出成品。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="10dp"
+                            android:layout_marginBottom="10dp"
+                            android:background="@color/rvc_divider" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="6 项核心参数讲解"
+                            android:textColor="@color/rvc_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="• 变调 Key (-12 ~ +12，默认 0)：男转女通常 +8 ~ +12；女转男通常 -8 ~ -12；同性别保持 0。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="• 音高算法 F0 Method：
+   - harvest（默认）：稳定耐噪，免额外下载
+   - rmvpe：清晰度最佳，需下载 173MB 权重
+   - pm：速度最快，需解压 36MB 内置组件
+   - crepe：高精度但耗时较长"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="• 特征检索率 Index Rate (0 ~ 1.0，默认 0.55)：越高越贴近目标音色，过高易电音（需绑定 .index）。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="• 中值滤波半径 Filter Radius (0 ~ 7，默认 3)：平滑音高曲线，≥3 可有效减少哑音与毛刺。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="• 音量包络混合 RMS Mix (0 ~ 1.0，默认 1.0)：越小越贴合原唱响度起伏，越大音量越平稳。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="• 清辅音保护 Protect (0 ~ 0.5，默认 0.33)：保护气声与清辅音减少撕裂感，0.5 为关闭保护。"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="10dp"
+                            android:layout_marginBottom="10dp"
+                            android:background="@color/rvc_divider" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:lineSpacingMultiplier="1.35"
+                            android:text="性能提示：安装 HuBERT ONNX 加速权重（280MB）可大幅提速；首次推理加载模型较慢属正常现象。"
+                            android:textColor="@color/rvc_text_tertiary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Section 1: Model & ONNX Acceleration Card -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/rvc_cover_section_model"
+            android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <!-- Model Picker Row -->
+                <LinearLayout
+                    android:id="@+id/rvc_row_select_model"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/rvc_bg_chip_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="10dp"
+                    android:paddingTop="12dp"
+                    android:paddingBottom="12dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/rvc_tv_model_name"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="@string/rvc_cover_select_model"
+                            android:textColor="@color/rvc_text_primary"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/rvc_tv_model_subtitle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="点击切换模型或导入 .pth / .index"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:src="@drawable/rvc_ic_chevron_right"
+                        app:tint="@color/rvc_text_tertiary" />
+                </LinearLayout>
+
+                <!-- Model Metadata Pills (Version, Rate, Speakers, F0, Index) -->
+                <HorizontalScrollView
+                    android:id="@+id/rvc_model_meta_scroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:scrollbars="none"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/rvc_pill_model_version"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/rvc_bg_chip_pill"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="v2"
+                            android:textColor="@color/rvc_primary"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/rvc_pill_model_rate"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/rvc_bg_chip_pill"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="40kHz"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/rvc_pill_model_speakers"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/rvc_bg_chip_pill"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="1 说话人"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/rvc_pill_model_f0"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/rvc_bg_chip_pill"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="F0"
+                            android:textColor="@color/rvc_status_ok"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/rvc_pill_model_index"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/rvc_bg_chip_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
+                            android:text="未绑定索引 · 点击上传"
+                            android:textColor="@color/rvc_status_warn"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+                <!-- Quick Model Actions Row -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_upload_model"
+                        style="@style/Widget.InfiniteRvc.TonalPillButton"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:text="上传模型"
+                        android:textSize="12sp"
+                        app:icon="@drawable/rvc_ic_upload"
+                        app:iconSize="16dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_upload_index"
+                        style="@style/Widget.InfiniteRvc.TonalPillButton"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="绑定索引"
+                        android:textSize="12sp" />
+
+                    <ImageButton
+                        android:id="@+id/rvc_btn_refresh_models"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/rvc_bg_chip_pill"
+                        android:contentDescription="刷新模型列表"
+                        android:src="@drawable/rvc_ic_refresh"
+                        app:tint="@color/rvc_text_primary" />
+
+                    <ImageButton
+                        android:id="@+id/rvc_btn_delete_model"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/rvc_bg_chip_pill"
+                        android:contentDescription="删除当前模型"
+                        android:src="@drawable/rvc_ic_delete"
+                        app:tint="@color/rvc_status_err" />
+                </LinearLayout>
+
+                <!-- Hairline Divider -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="14dp"
+                    android:layout_marginBottom="12dp"
+                    android:background="@color/rvc_divider" />
+
+                <!-- HuBERT ONNX Acceleration Row (maps to onnxRow / onnxState / btnInstallOnnx) -->
+                <LinearLayout
+                    android:id="@+id/rvc_onnx_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:src="@drawable/rvc_ic_bolt"
+                        app:tint="@color/rvc_primary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="HuBERT ONNX 推理加速"
+                            android:textColor="@color/rvc_text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/rvc_tv_onnx_state"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="未安装（可选 280MB，显著提升推理速度）"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_install_onnx"
+                        style="@style/Widget.InfiniteRvc.TonalPillButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:minHeight="34dp"
+                        android:text="安装加速"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Section 2: Audio Input Card -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/rvc_cover_section_audio"
+            android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <!-- Empty State Dropzone -->
+                <LinearLayout
+                    android:id="@+id/rvc_audio_empty_box"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/rvc_bg_dashed_dropzone"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:padding="22dp">
+
+                    <ImageView
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:src="@drawable/rvc_ic_upload"
+                        app:tint="@color/rvc_primary" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/rvc_cover_select_audio"
+                        android:textColor="@color/rvc_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="@string/rvc_cover_audio_hint"
+                        android:textColor="@color/rvc_text_tertiary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- Selected Audio Player Box -->
+                <LinearLayout
+                    android:id="@+id/rvc_audio_selected_box"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageButton
+                            android:id="@+id/rvc_btn_audio_play"
+                            android:layout_width="42dp"
+                            android:layout_height="42dp"
+                            android:background="@drawable/rvc_bg_icon_badge"
+                            android:contentDescription="试听输入音频"
+                            android:src="@drawable/rvc_ic_play"
+                            app:tint="@color/rvc_primary" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/rvc_tv_audio_name"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="middle"
+                                android:singleLine="true"
+                                android:text="vocal.wav"
+                                android:textColor="@color/rvc_text_primary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/rvc_tv_audio_size"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="0.0 MB"
+                                android:textColor="@color/rvc_text_secondary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/rvc_btn_audio_replace"
+                            style="@style/Widget.InfiniteRvc.TonalPillButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:minHeight="34dp"
+                            android:text="重选"
+                            android:textSize="11sp" />
+
+                        <ImageButton
+                            android:id="@+id/rvc_btn_audio_remove"
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="4dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="移除音频"
+                            android:src="@drawable/rvc_ic_close"
+                            app:tint="@color/rvc_text_tertiary" />
+                    </LinearLayout>
+
+                    <SeekBar
+                        android:id="@+id/rvc_audio_seekbar"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp" />
+                </LinearLayout>
+
+                <!-- Auto-delete Input Toggle (maps to BackendClient autoDeleteInput) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/rvc_cover_auto_delete"
+                        android:textColor="@color/rvc_text_secondary"
+                        android:textSize="13sp" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/rvc_switch_auto_delete_input"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Section 3: RVC Parameters & Presets Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="4dp"
+            android:layout_marginBottom="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/rvc_cover_section_params"
+                android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
+
+            <TextView
+                android:id="@+id/rvc_btn_save_preset"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="4dp"
+                android:text="@string/rvc_cover_save_preset"
+                android:textColor="@color/rvc_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/rvc_btn_reset_params"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="4dp"
+                android:text="@string/rvc_cover_reset_params"
+                android:textColor="@color/rvc_text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <!-- Named Presets Horizontal Chip Strip (maps to ParamStore presets) -->
+                <HorizontalScrollView
+                    android:id="@+id/rvc_presets_scroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="10dp"
+                    android:scrollbars="none">
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/rvc_chip_group_presets"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        app:singleLine="true"
+                        app:singleSelection="true" />
+                </HorizontalScrollView>
+
+                <!-- Param 1: Pitch / Key (-12..12, default 0) -->
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_param_key"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
+                <!-- Param 2: F0 Extraction Method (harvest / pm / crepe / rmvpe) -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="6dp"
+                    android:text="音高提取算法 (F0 Method)"
+                    android:textColor="@color/rvc_text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/rvc_chip_group_method"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:selectionRequired="true"
+                    app:singleSelection="true">
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/rvc_chip_method_harvest"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="harvest" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/rvc_chip_method_pm"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="pm" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/rvc_chip_method_crepe"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="crepe" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/rvc_chip_method_rmvpe"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="rmvpe" />
+                </com.google.android.material.chip.ChipGroup>
+
+                <!-- Optional Package Hint Box (maps to pmHintBox / pmHintButton for pm/rmvpe) -->
+                <LinearLayout
+                    android:id="@+id/rvc_method_hint_box"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/rvc_bg_chip_pill"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="10dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/rvc_tv_method_hint"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="使用该算法需先安装对应可选组件"
+                        android:textColor="@color/rvc_status_warn"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_method_hint_install"
+                        style="@style/Widget.InfiniteRvc.TonalPillButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:minHeight="32dp"
+                        android:text="安装"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- Param 3: Index Rate (0..1, default 0.55) -->
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_param_index_rate"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp" />
+
+                <!-- Param 4: Filter Radius (0..7, default 3) -->
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_param_filter_radius"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+
+                <!-- Param 5: RMS Mix Rate (0..1, default 1.0) -->
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_param_rms_mix"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+
+                <!-- Param 6: Protect (0..0.5, default 0.33) -->
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_param_protect"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Primary Action & Progress Card -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/rvc_btn_convert"
+            style="@style/Widget.InfiniteRvc.PillButton"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:text="@string/rvc_cover_start"
+            android:textSize="15sp" />
+
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rvc_convert_progress_card"
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/rvc_tv_convert_stage"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/rvc_cover_converting"
+                        android:textColor="@color/rvc_text_primary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/rvc_tv_convert_pct"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="0%"
+                        android:textColor="@color/rvc_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <com.google.android.material.progressindicator.LinearProgressIndicator
+                    android:id="@+id/rvc_convert_progress"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    app:trackCornerRadius="4dp" />
+
+                <TextView
+                    android:id="@+id/rvc_tv_convert_message"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:textColor="@color/rvc_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Section 4: Result Card (maps to resultCard) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rvc_result_card"
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/rvc_section_gap"
+            android:visibility="gone"
+            app:strokeColor="@color/rvc_status_ok">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/rvc_tv_result_status"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="翻唱完成"
+                        android:textColor="@color/rvc_status_ok"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/rvc_tv_result_elapsed"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="耗时 0.0s"
+                        android:textColor="@color/rvc_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Result Audio Player -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/rvc_btn_result_play"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:background="@drawable/rvc_bg_icon_badge"
+                        android:contentDescription="试听翻唱成品"
+                        android:src="@drawable/rvc_ic_play"
+                        app:tint="@color/rvc_primary" />
+
+                    <SeekBar
+                        android:id="@+id/rvc_result_seekbar"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_result_download"
+                        style="@style/Widget.InfiniteRvc.PillButton"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:minHeight="42dp"
+                        android:text="@string/rvc_cover_export"
+                        android:textSize="13sp"
+                        app:icon="@drawable/rvc_ic_download"
+                        app:iconSize="16dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_convert_again"
+                        style="@style/Widget.InfiniteRvc.TonalPillButton"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:minHeight="42dp"
+                        android:text="@string/rvc_cover_again"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

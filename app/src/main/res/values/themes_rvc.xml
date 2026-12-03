@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.InfiniteRvc" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/rvc_primary</item>
+        <item name="colorOnPrimary">@color/rvc_on_primary</item>
+        <item name="colorPrimaryContainer">@color/rvc_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/rvc_on_primary_container</item>
+        <item name="android:colorBackground">@color/rvc_bg_canvas</item>
+        <item name="colorSurface">@color/rvc_surface_card</item>
+        <item name="colorOnSurface">@color/rvc_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/rvc_text_secondary</item>
+        <item name="colorOutlineVariant">@color/rvc_outline_subtle</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <style name="Widget.InfiniteRvc.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">@color/rvc_surface_card</item>
+        <item name="cardCornerRadius">@dimen/rvc_card_radius</item>
+        <item name="cardElevation">0dp</item>
+        <item name="cardUseCompatPadding">false</item>
+        <item name="cardPreventCornerOverlap">false</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="strokeColor">@color/rvc_outline_subtle</item>
+    </style>
+
+    <style name="Widget.InfiniteRvc.TonalCard" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">@color/rvc_surface_tonal</item>
+        <item name="cardCornerRadius">@dimen/rvc_inner_radius</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeWidth">0dp</item>
+    </style>
+
+    <style name="Widget.InfiniteRvc.PillButton" parent="Widget.Material3.Button">
+        <item name="cornerRadius">@dimen/rvc_pill_radius</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.01</item>
+    </style>
+
+    <style name="Widget.InfiniteRvc.TonalPillButton" parent="Widget.Material3.Button.TonalButton">
+        <item name="cornerRadius">@dimen/rvc_pill_radius</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:minHeight">40dp</item>
+    </style>
+
+    <style name="TextAppearance.InfiniteRvc.PageTitle" parent="TextAppearance.Material3.HeadlineMedium">
+        <item name="android:textSize">26sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/rvc_text_primary</item>
+    </style>
+
+    <style name="TextAppearance.InfiniteRvc.SectionHeader" parent="TextAppearance.Material3.LabelLarge">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/rvc_text_secondary</item>
+        <item name="android:letterSpacing">0.03</item>
+    </style>
+</resources>

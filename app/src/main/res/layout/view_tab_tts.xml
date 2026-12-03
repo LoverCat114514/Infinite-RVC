@@ -1,0 +1,398 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rvc_tts_scroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:clipToPadding="false"
+    android:paddingStart="@dimen/rvc_page_padding"
+    android:paddingEnd="@dimen/rvc_page_padding"
+    android:paddingTop="4dp"
+    android:paddingBottom="@dimen/rvc_dock_bottom_clearance">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <!-- Integration Status Notice (can be hidden once TTS backend is wired) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rvc_tts_status_banner"
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap"
+            app:cardBackgroundColor="@color/rvc_primary_container"
+            app:strokeWidth="0dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:padding="14dp"
+                android:text="@string/rvc_tts_pending_notice"
+                android:textColor="@color/rvc_on_primary_container"
+                android:textSize="12sp"
+                android:lineSpacingExtra="2dp" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Section 1: Text Input Card -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/rvc_tts_section_input"
+            android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <EditText
+                    android:id="@+id/rvc_et_tts_text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@null"
+                    android:gravity="top|start"
+                    android:hint="@string/rvc_tts_input_hint"
+                    android:inputType="textMultiLine"
+                    android:minLines="4"
+                    android:maxLines="8"
+                    android:textColor="@color/rvc_text_primary"
+                    android:textColorHint="@color/rvc_text_tertiary"
+                    android:textSize="15sp"
+                    android:lineSpacingExtra="4dp" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="10dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@color/rvc_divider" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/rvc_tv_tts_char_count"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="0 字"
+                        android:textColor="@color/rvc_text_tertiary"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/rvc_btn_tts_paste"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:padding="6dp"
+                        android:text="粘贴"
+                        android:textColor="@color/rvc_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/rvc_btn_tts_clear"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:padding="6dp"
+                        android:text="清空"
+                        android:textColor="@color/rvc_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Section 2: TTS Engine, Voice & Speech Controls -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/rvc_tts_section_voice"
+            android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <!-- Engine Selector Chips -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:text="合成引擎"
+                    android:textColor="@color/rvc_text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/rvc_chip_group_tts_engine"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:selectionRequired="true"
+                    app:singleSelection="true">
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/rvc_chip_engine_edge"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="Edge-TTS" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/rvc_chip_engine_system"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="系统 TTS" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/rvc_chip_engine_local"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="本地引擎" />
+                </com.google.android.material.chip.ChipGroup>
+
+                <!-- Voice Picker Row -->
+                <LinearLayout
+                    android:id="@+id/rvc_row_tts_voice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/rvc_bg_chip_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="10dp"
+                    android:paddingTop="12dp"
+                    android:paddingBottom="12dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="基础发音人"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/rvc_tv_tts_voice"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="zh-CN-XiaoxiaoNeural (晓晓)"
+                            android:textColor="@color/rvc_text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:src="@drawable/rvc_ic_chevron_right"
+                        app:tint="@color/rvc_text_tertiary" />
+                </LinearLayout>
+
+                <!-- Sliders: Rate / Pitch / Volume -->
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_tts_param_rate"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" />
+
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_tts_param_pitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+
+                <com.rvc.android.ui.widget.RvcParamSliderView
+                    android:id="@+id/rvc_tts_param_volume"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Section 3: RVC Voice Conversion Pipeline Card -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/rvc_tts_section_rvc"
+            android:textAppearance="@style/TextAppearance.InfiniteRvc.SectionHeader" />
+
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/rvc_section_gap">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/rvc_tts_enable_rvc"
+                            android:textColor="@color/rvc_text_primary"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/rvc_tv_tts_rvc_model"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="联动翻唱页已选模型与参数"
+                            android:textColor="@color/rvc_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/rvc_switch_tts_apply_rvc"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Primary Synthesize Button -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/rvc_btn_tts_synthesize"
+            style="@style/Widget.InfiniteRvc.PillButton"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:text="@string/rvc_tts_start"
+            android:textSize="15sp" />
+
+        <!-- TTS Result Card -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/rvc_tts_result_card"
+            style="@style/Widget.InfiniteRvc.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/rvc_section_gap"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/rvc_card_padding">
+
+                <TextView
+                    android:id="@+id/rvc_tv_tts_result_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="合成完成"
+                    android:textColor="@color/rvc_status_ok"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/rvc_btn_tts_play"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:background="@drawable/rvc_bg_icon_badge"
+                        android:contentDescription="试听合成音频"
+                        android:src="@drawable/rvc_ic_play"
+                        app:tint="@color/rvc_primary" />
+
+                    <SeekBar
+                        android:id="@+id/rvc_tts_seekbar"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_tts_export"
+                        style="@style/Widget.InfiniteRvc.PillButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:minHeight="40dp"
+                        android:text="@string/rvc_cover_export"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/rvc_btn_tts_send_cover"
+                        style="@style/Widget.InfiniteRvc.TonalPillButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:minHeight="40dp"
+                        android:text="@string/rvc_tts_send_to_cover"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

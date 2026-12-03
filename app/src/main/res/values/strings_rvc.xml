@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Bottom Navigation (3 Tabs per spec) -->
+    <string name="rvc_nav_cover">翻唱</string>
+    <string name="rvc_nav_tts">TTS</string>
+    <string name="rvc_nav_settings">设置</string>
+
+    <!-- Status Pills -->
+    <string name="rvc_status_ready">后端就绪</string>
+    <string name="rvc_status_starting">启动中</string>
+    <string name="rvc_status_offline">离线</string>
+    <string name="rvc_status_installing">安装中</string>
+
+    <!-- Cover Tab -->
+    <string name="rvc_cover_section_model">声音模型</string>
+    <string name="rvc_cover_section_audio">输入音频</string>
+    <string name="rvc_cover_section_params">翻唱参数</string>
+    <string name="rvc_cover_section_result">转换结果</string>
+    <string name="rvc_cover_select_model">选择或上传 .pth 模型</string>
+    <string name="rvc_cover_select_audio">点击选择本地音频文件</string>
+    <string name="rvc_cover_audio_hint">支持 WAV / MP3 / FLAC / M4A 等常见格式</string>
+    <string name="rvc_cover_auto_delete">转换完成后自动删除输入副本</string>
+    <string name="rvc_cover_start">开始翻唱</string>
+    <string name="rvc_cover_converting">正在转换…</string>
+    <string name="rvc_cover_again">再次转换</string>
+    <string name="rvc_cover_export">导出音频</string>
+    <string name="rvc_cover_history">作品历史</string>
+    <string name="rvc_cover_save_preset">存为预设</string>
+    <string name="rvc_cover_reset_params">重置</string>
+
+    <!-- TTS Tab -->
+    <string name="rvc_tts_section_input">合成文本</string>
+    <string name="rvc_tts_section_voice">语音与参数</string>
+    <string name="rvc_tts_section_rvc">RVC 音色联动</string>
+    <string name="rvc_tts_input_hint">输入需要合成语音的文本内容…</string>
+    <string name="rvc_tts_enable_rvc">合成后自动套用 RVC 音色</string>
+    <string name="rvc_tts_start">开始合成</string>
+    <string name="rvc_tts_send_to_cover">发到翻唱</string>
+    <string name="rvc_tts_pending_notice">当前项目后端（v0.0.7）尚未接入 TTS 引擎，本页已就绪完整交互与回调接口，接入后端后即可直接使用。</string>
+
+    <!-- Settings Tab -->
+    <string name="rvc_settings_section_env">运行环境与服务</string>
+    <string name="rvc_settings_section_pkgs">核心与可选组件</string>
+    <string name="rvc_settings_section_storage">存储与作品管理</string>
+    <string name="rvc_settings_section_app">外观与关于</string>
+    <string name="rvc_github_url">https://github.com/LoverCat114514/Infinite-RVC</string>
+
+    <!-- Usage Guide & Parameter Explanations (Notice Card) -->
+    <string name="rvc_notice_title_default">使用指南与参数讲解</string>
+    <string name="rvc_notice_body_default">【快速上手】
+1. 导入模型：点击「声音模型」导入 .pth 权重文件（如有 .index 索引文件一并绑定，音色还原度更高）。
+2. 选择音频：建议使用干声或已分离伴奏的人声（WAV / MP3 / FLAC / M4A）。
+3. 调整参数：按原唱与目标音色性别调整「变调」，首次使用推荐其余参数保持默认。
+4. 开始翻唱：点击「开始翻唱」等待本地离线推理完成，可在成品卡片直接试听或导出。
+
+【6 项核心参数讲解】
+• 变调 (Key，-12 ~ +12，默认 0)：调整输出音高（半音）。男声转女声通常 +8 ~ +12；女声转男声通常 -8 ~ -12；同性别一般保持 0。
+• 音高提取算法 (F0 Method)：
+  - harvest（默认）：稳定耐噪，无需额外下载，速度中等。
+  - rmvpe：效果最好、人声清晰度最高，需在设置中下载 173MB 权重。
+  - pm：速度最快，适合低配设备，需解压内置 36MB Parselmouth 组件。
+  - crepe：精度高但计算较慢，适合高质量慢速推理。
+• 特征检索率 (Index Rate，0 ~ 1.0，默认 0.55)：控制对 .index 索引特征的依赖比例。数值越高越像目标音色，过高可能出现电音或吞字（未绑定 .index 时不生效）。
+• 中值滤波半径 (Filter Radius，0 ~ 7，默认 3)：对提取的音高曲线做平滑滤波，≥3 可有效减少哑音与毛刺。
+• 音量包络混合 (RMS Mix，0 ~ 1.0，默认 1.0)：控制输出音量包络贴合原输入音频的程度，数值越小越接近原唱动态起伏，越大越平稳。
+• 清辅音保护 (Protect，0 ~ 0.5，默认 0.33)：保护呼吸声与清辅音（如 s/sh/t），降低电音撕裂感；调至 0.5 关闭保护。
+
+【性能提示】
+• 在模型卡片或设置中安装 HuBERT ONNX 加速权重（v1/v2 对应 280MB）可显著缩短本地推理耗时。
+• 翻唱全程在手机本地离线运行，首次推理加载权重稍慢属正常现象。</string>
+</resources>

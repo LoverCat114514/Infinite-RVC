@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Infinite-RVC Light Palette -->
+    <color name="rvc_bg_canvas">#F2F2F7</color>
+    <color name="rvc_surface_card">#FFFFFF</color>
+    <color name="rvc_surface_tonal">#F5F7FB</color>
+    <color name="rvc_surface_elevated">#FFFFFF</color>
+    <color name="rvc_surface_dock">#F5FFFFFF</color>
+
+    <color name="rvc_primary">#3366FF</color>
+    <color name="rvc_on_primary">#FFFFFF</color>
+    <color name="rvc_primary_container">#E6EEFF</color>
+    <color name="rvc_on_primary_container">#14348F</color>
+
+    <color name="rvc_text_primary">#111318</color>
+    <color name="rvc_text_secondary">#5F6673</color>
+    <color name="rvc_text_tertiary">#8E95A2</color>
+
+    <color name="rvc_outline_subtle">#14000000</color>
+    <color name="rvc_divider">#12000000</color>
+
+    <color name="rvc_status_ok">#16A34A</color>
+    <color name="rvc_status_ok_bg">#E6F7ED</color>
+    <color name="rvc_status_warn">#D97706</color>
+    <color name="rvc_status_warn_bg">#FEF3C7</color>
+    <color name="rvc_status_err">#DC2626</color>
+    <color name="rvc_status_err_bg">#FEE2E2</color>
+    <color name="rvc_status_idle">#6B7280</color>
+    <color name="rvc_status_idle_bg">#ECEEF2</color>
+
+    <color name="rvc_badge_blue_bg">#E6EEFF</color>
+    <color name="rvc_badge_purple_bg">#F3E8FF</color>
+    <color name="rvc_badge_purple">#7C3AED</color>
+    <color name="rvc_badge_teal_bg">#E0F2FE</color>
+    <color name="rvc_badge_teal">#0284C7</color>
+</resources>

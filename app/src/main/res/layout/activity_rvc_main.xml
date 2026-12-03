@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rvc_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/rvc_bg_canvas">
+
+    <!-- Main App Shell -->
+    <LinearLayout
+        android:id="@+id/rvc_main_shell"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- Infinite-RVC Leading PageTitle Top Bar -->
+        <LinearLayout
+            android:id="@+id/rvc_top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="20dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="10dp">
+
+            <TextView
+                android:id="@+id/rvc_tv_page_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/rvc_nav_cover"
+                android:textAppearance="@style/TextAppearance.InfiniteRvc.PageTitle" />
+
+            <!-- Backend Status Pill -->
+            <LinearLayout
+                android:id="@+id/rvc_status_pill"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:background="@drawable/rvc_bg_status_pill"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="12dp"
+                android:clickable="true"
+                android:focusable="true">
+
+                <View
+                    android:id="@+id/rvc_status_dot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:background="@drawable/rvc_dot_indicator" />
+
+                <TextView
+                    android:id="@+id/rvc_status_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="@string/rvc_status_offline"
+                    android:textColor="@color/rvc_status_idle"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- History Quick Button -->
+            <ImageButton
+                android:id="@+id/rvc_btn_top_history"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/rvc_cover_history"
+                android:src="@drawable/rvc_ic_history"
+                app:tint="@color/rvc_text_primary" />
+
+            <!-- Log / Diagnostic Quick Button with Update Dot -->
+            <FrameLayout
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="2dp">
+
+                <ImageButton
+                    android:id="@+id/rvc_btn_top_logs"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="实时日志与诊断"
+                    android:src="@drawable/rvc_ic_terminal"
+                    app:tint="@color/rvc_text_primary" />
+
+                <View
+                    android:id="@+id/rvc_update_dot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_gravity="top|end"
+                    android:layout_marginTop="6dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/rvc_dot_indicator"
+                    android:backgroundTint="@color/rvc_status_err"
+                    android:visibility="gone" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- 3-Tab Content Container (Preserves scroll state across tabs) -->
+        <FrameLayout
+            android:id="@+id/rvc_tab_container"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <include
+                android:id="@+id/rvc_tab_cover"
+                layout="@layout/view_tab_cover"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <include
+                android:id="@+id/rvc_tab_tts"
+                layout="@layout/view_tab_tts"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <include
+                android:id="@+id/rvc_tab_settings"
+                layout="@layout/view_tab_settings"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- Infinite-RVC Floating Pill Bottom Dock (3 Tabs: 翻唱 / TTS / 设置) -->
+    <LinearLayout
+        android:id="@+id/rvc_bottom_dock_wrapper"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:clipToPadding="false"
+        android:gravity="center"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="14dp">
+
+        <FrameLayout
+            android:id="@+id/rvc_bottom_dock"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/rvc_dock_height"
+            android:background="@drawable/rvc_bg_dock_pill"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:elevation="3dp"
+            android:padding="6dp">
+
+            <!-- Sliding Pill Indicator (Animated in RvcMainActivity) -->
+            <View
+                android:id="@+id/rvc_nav_indicator"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:background="@drawable/rvc_bg_nav_active_pill" />
+
+            <LinearLayout
+                android:id="@+id/rvc_nav_items_row"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+            <!-- Tab 1: 翻唱 -->
+            <LinearLayout
+                android:id="@+id/rvc_nav_item_cover"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:contentDescription="@string/rvc_nav_cover"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/rvc_nav_icon_cover"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/rvc_ic_cover"
+                    app:tint="@color/rvc_primary" />
+
+                <TextView
+                    android:id="@+id/rvc_nav_label_cover"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/rvc_nav_cover"
+                    android:textColor="@color/rvc_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Tab 2: TTS -->
+            <LinearLayout
+                android:id="@+id/rvc_nav_item_tts"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:contentDescription="@string/rvc_nav_tts"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/rvc_nav_icon_tts"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/rvc_ic_tts"
+                    app:tint="@color/rvc_text_secondary" />
+
+                <TextView
+                    android:id="@+id/rvc_nav_label_tts"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/rvc_nav_tts"
+                    android:textColor="@color/rvc_text_secondary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- Tab 3: 设置 -->
+            <LinearLayout
+                android:id="@+id/rvc_nav_item_settings"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:contentDescription="@string/rvc_nav_settings"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/rvc_nav_icon_settings"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/rvc_ic_settings"
+                    app:tint="@color/rvc_text_secondary" />
+
+                <TextView
+                    android:id="@+id/rvc_nav_label_settings"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/rvc_nav_settings"
+                    android:textColor="@color/rvc_text_secondary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+            </LinearLayout>
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- Full-screen Environment Install Overlay (maps to InstallPanel) -->
+    <include
+        android:id="@+id/rvc_install_overlay"
+        layout="@layout/view_rvc_install_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+</FrameLayout>

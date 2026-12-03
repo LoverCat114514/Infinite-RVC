@@ -165,4 +165,7 @@
     <string name="action_save">保存</string>
     <string name="action_clear">清空</string>
     <string name="history_usage_placeholder">正在统计磁盘占用…</string>
+    <string name="reinstall_title">重新安装环境</string>
+    <string name="reinstall_body">将删除已解压的 Ubuntu 系统并重新解压、重装依赖。已下载的 rootfs 与模型不会重新下载，模型和音频文件也不会删除。\n\n仅在环境确实损坏（如 apt 数据库异常）时需要。普通缺依赖请用「补齐依赖」。</string>
+    <string name="reinstall_confirm">重新安装</string>
 </resources>

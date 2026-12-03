@@ -19,24 +19,32 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.RVC"
+        android:theme="@style/Theme.InfiniteRvc"
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name="com.rvc.android.ui.MainActivity"
+            android:name="com.rvc.android.ui.RvcBridgeActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
+        <!-- 旧界面保留一个版本周期：万一新壳在特定机型上起不来，
+             用户还能通过 adb am start 进旧界面自救 -->
+        <activity
+            android:name="com.rvc.android.ui.MainActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <activity
             android:name="com.rvc.android.ui.HistoryActivity"
             android:exported="false"
             android:label="@string/history_title"
-            android:parentActivityName="com.rvc.android.ui.MainActivity" />
+            android:parentActivityName="com.rvc.android.ui.RvcBridgeActivity" />
 
         <!-- 前台服务：首启安装环境 + 常驻保活 proot 后端 -->
         <service

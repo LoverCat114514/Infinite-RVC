@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    style="@style/Widget.InfiniteRvc.Card"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="10dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="12dp">
+
+        <ImageButton
+            android:id="@+id/rvc_item_history_play"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/rvc_bg_icon_badge"
+            android:contentDescription="试听历史作品"
+            android:src="@drawable/rvc_ic_play"
+            app:tint="@color/rvc_primary" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/rvc_item_history_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="output.wav"
+                android:textColor="@color/rvc_text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/rvc_item_history_meta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="模型 · 变调 0 · 2026-12-02"
+                android:textColor="@color/rvc_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/rvc_item_history_download"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="导出"
+            android:src="@drawable/rvc_ic_download"
+            app:tint="@color/rvc_text_primary" />
+
+        <ImageButton
+            android:id="@+id/rvc_item_history_delete"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="删除"
+            android:src="@drawable/rvc_ic_delete"
+            app:tint="@color/rvc_status_err" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

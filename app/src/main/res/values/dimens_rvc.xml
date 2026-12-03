@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="rvc_page_padding">16dp</dimen>
+    <dimen name="rvc_card_radius">20dp</dimen>
+    <dimen name="rvc_inner_radius">14dp</dimen>
+    <dimen name="rvc_pill_radius">999dp</dimen>
+    <dimen name="rvc_card_padding">16dp</dimen>
+    <dimen name="rvc_section_gap">14dp</dimen>
+    <dimen name="rvc_dock_height">64dp</dimen>
+    <dimen name="rvc_dock_bottom_clearance">104dp</dimen>
+</resources>
