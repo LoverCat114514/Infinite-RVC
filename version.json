@@ -1,9 +1,9 @@
 {
-  "versionName": "0.0.7",
-  "versionCode": 7,
-  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.7/Infinite-RVC-v0.0.7.apk",
-  "sha256": "ce5eeb26fac820757e8daec0c218f49a25ce8a2d59180b89e2ac03b43d443863",
-  "size": 9213736,
+  "versionName": "0.0.10",
+  "versionCode": 10,
+  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.10/Infinite-RVC-v0.0.10.apk",
+  "sha256": "718efb076ee77d06df0b4a5353c003281a2d545f48b345a3d5441f5d7ed38c71",
+  "size": 9553081,
   "mandatory": false,
-  "notes": "修复 RMVPE 音高提取在多线程下的崩溃（Broken promise），现在会逐级降低线程数重试；新增 HuBERT ONNX 加速（可选，按模型版本下载）"
+  "notes": "全新 Material3 三 Tab 界面：底部胶囊导航支持长按拖动跟手、公告即时展开、设置页新增 GitHub 入口；修复自动删除输入后界面状态残留、重新安装环境会重下 rootfs、TalkBack 无法操作底栏"
 }
