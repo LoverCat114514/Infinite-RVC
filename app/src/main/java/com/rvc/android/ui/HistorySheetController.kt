@@ -23,7 +23,19 @@ class HistorySheetController(
     private var tvEmpty: TextView? = null
     private var tvStorage: TextView? = null
 
+    /** sheet 当前是否还在屏幕上（没被返回键/手势划掉）。 */
+    fun isShowing(): Boolean = dialog?.isShowing == true
+
     fun show(items: List<HistoryItemUi>, storageLabel: String) {
+        // 已经开着就原地刷新，不许再叠一层。
+        // 原来每次 show() 都新建 BottomSheetDialog，旧 dialog 只被覆盖引用、
+        // 从没 dismiss()，于是删一条作品就多一层历史页。
+        if (isShowing()) {
+            updateItems(items)
+            tvStorage?.text = storageLabel
+            return
+        }
+
         val sheet = BottomSheetDialog(context)
         val view = LayoutInflater.from(context).inflate(R.layout.sheet_rvc_history, null)
         sheet.setContentView(view)
@@ -44,6 +56,10 @@ class HistorySheetController(
     fun updateItems(items: List<HistoryItemUi>) {
         adapter?.replaceAll(items)
         tvEmpty?.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    fun dismiss() {
+        dialog?.dismiss()
     }
 
     private class HistoryAdapter(

@@ -127,6 +127,8 @@ class RvcBridgeActivity : RvcMainActivity() {
         stopTaskPoll()
         detachInstallConsole()
         AudioPlayer.stop()
+        // BottomSheetDialog 持有 Activity 的 Context，不 dismiss 会随 Activity 一起泄漏
+        historySheet?.dismiss()
         optionalExecutor.shutdownNow()
     }
 
@@ -695,12 +697,13 @@ class RvcBridgeActivity : RvcMainActivity() {
                     sizeBytes = st.sizeBytes,
                 )
             )
-            // 旧版（v0.0.17 及更早）导出的图内带随机节点，会出电音且每次结果
-            // 都不同。按钮给「重新导出」，后端已允许直接覆盖，不用先删。
+            // 旧版（v0.0.19 及更早）导出的图内是 float32 相位累加或有随机节点，
+            // 会出电音且每次结果都不同。按钮给「重新导出」，后端已允许直接覆盖，
+            // 不用先删。
             "legacy" -> coverController.renderSynthOnnx(
                 SynthOnnxUi(
                     state = "none",
-                    label = "当前 ONNX 是旧版导出的，会出电音，点「重新导出」覆盖它",
+                    label = "当前 ONNX 是旧版导出的（float32 相位累加），会出电音，点「重新导出」覆盖它",
                     buttonText = "重新导出",
                     sizeBytes = st.sizeBytes,
                 )

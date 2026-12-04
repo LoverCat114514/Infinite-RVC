@@ -415,8 +415,15 @@ class SineGen(torch.nn.Module):
             rand_ini = rand_ini.clone()
             rand_ini[:, 0] = 0
             rad_values[:, 0, :] = rad_values[:, 0, :] + rand_ini
-            tmp_over_one = torch.cumsum(rad_values, 1)  # % 1  #####%1意味着后面的cumsum无法再优化
-            tmp_over_one *= upp
+            # tmp_over_one 是「相位累加器」：rad_values 逐帧累加后再乘 upp，最后
+            # 要取 % 1。T=3858 帧时累加值量级约 3858，float32 的 ULP 是 2^-23，
+            # 相对误差 ~1e-4；而 % 1 把这点误差放大成相位差（0.9999 → 2π），
+            # 于是 sine_phase 从 p50=5e-4 直接炸到 2e5。累计量必须用 float64。
+            # 乘 upp 紧接着参与插值与取模，一并提到 float64。
+            # 注：这里只对 PyTorch 路径生效；导出的 ONNX 图不能带 double
+            # （ORT 的 Resize(13) 没有 double kernel），ONNX 侧走另一条路。
+            tmp_over_one = torch.cumsum(rad_values.double(), 1)  # % 1  #####%1意味着后面的cumsum无法再优化
+            tmp_over_one *= float(upp)
             tmp_over_one = F.interpolate(
                 tmp_over_one.transpose(2, 1),
                 scale_factor=float(upp),
@@ -492,10 +499,24 @@ class SourceModuleHnNSF(torch.nn.Module):
         self.l_tanh = torch.nn.Tanh()
         # self.ddtype:int = -1
 
-    def forward(self, x: torch.Tensor, upp: int = 1, rand_ini=None, noise=None):
+    def forward(
+        self,
+        x: torch.Tensor,
+        upp: int = 1,
+        rand_ini=None,
+        noise=None,
+        sine_waves=None,
+    ):
         # if self.ddtype ==-1:
         #     self.ddtype = self.l_linear.weight.dtype
-        sine_wavs, uv, _ = self.l_sin_gen(x, upp, rand_ini=rand_ini, noise=noise)
+        # sine_waves：图外已经算好的 SineGen 输出，形状 [1, T*upp, dim]。
+        # 传了就完全跳过 SineGen —— ONNX 图里因此不会出现 double 张量
+        # （ORT 的 Resize(13) 没有 double kernel，导出即失败），相位累加
+        # 全部落在 onnx_engine 的 numpy float64 路径上。不传时行为与原来一致。
+        if sine_waves is None:
+            sine_wavs, uv, _ = self.l_sin_gen(x, upp, rand_ini=rand_ini, noise=noise)
+        else:
+            sine_wavs = sine_waves
         # print(x.dtype,sine_wavs.dtype,self.l_linear.weight.dtype)
         # if self.is_half:
         #     sine_wavs = sine_wavs.half()
@@ -582,10 +603,16 @@ class GeneratorNSF(torch.nn.Module):
         self.lrelu_slope = modules.LRELU_SLOPE
 
     def forward(
-        self, x, f0, g: Optional[torch.Tensor] = None, rand_ini=None, noise=None
+        self,
+        x,
+        f0,
+        g: Optional[torch.Tensor] = None,
+        rand_ini=None,
+        noise=None,
+        sine_waves=None,
     ):
         har_source, noi_source, uv = self.m_source(
-            f0, self.upp, rand_ini=rand_ini, noise=noise
+            f0, self.upp, rand_ini=rand_ini, noise=noise, sine_waves=sine_waves
         )
         har_source = har_source.transpose(1, 2)
         x = self.conv_pre(x)

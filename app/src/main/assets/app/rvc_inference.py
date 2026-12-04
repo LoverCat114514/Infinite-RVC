@@ -125,14 +125,15 @@ class RVCInference:
             onnx_path = os.path.join(
                 os.path.dirname(model_path), Path(model_path).stem + ".onnx"
             )
-            # 旧版图内带随机节点（SineGen 相位初值/激励噪声没提成输入），
-            # 转换会出「莫名其妙的电音」且每次都不一样。宁可退回 PyTorch
-            # 慢一点，也不能给出坏音频；模型卡上会提示重新导出。
+            # 旧版图内的 SineGen 用 float32 做相位累加（ORT 与 PyTorch 累加
+            # 顺序不同，% 1 处分叉成 2π 级相位差），或者干脆带随机节点 ——
+            # 两种都会出「莫名其妙的电音」。宁可退回 PyTorch 慢一点，也不能
+            # 给出坏音频；模型卡上会提示重新导出。
             if os.path.exists(onnx_path):
                 from onnx_engine import onnx_is_legacy
                 if onnx_is_legacy(onnx_path):
                     logger.warning(
-                        "忽略旧版 ONNX（图内带随机节点，会出电音）: %s；"
+                        "忽略旧版 ONNX（图内 float32 相位累加或随机节点，会出电音）: %s；"
                         "本次退回 PyTorch 推理，请重新导出加速图",
                         onnx_path,
                     )
@@ -147,6 +148,9 @@ class RVCInference:
                     # 两者乘积就是解码器每帧上采样出的采样数（v2 40k 为 400）。
                     inter_channels=self.cpt["config"][2],
                     upp=int(math.prod(self.cpt["config"][12])),
+                    # 图外的 sine_source 要复算 SineGen，sampling_rate 必须和
+                    # 导出时用的同一个（GeneratorNSF 用 tgt_sr 建的 m_source）。
+                    sampling_rate=int(self.tgt_sr),
                 )
                 self.pipeline = Pipeline(self.tgt_sr, self._get_config())
                 # ONNX 分支只从 cpt 读了元数据（采样率 / f0 / 版本），

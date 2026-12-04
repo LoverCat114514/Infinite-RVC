@@ -738,7 +738,7 @@ def _onnx_path_for(model_path):
 
 
 def _onnx_is_legacy(onnx_path):
-    """图内仍带随机节点的旧版 ONNX 返回 True（会产生电音）。
+    """图内仍带随机节点或 float32 相位累加的旧版 ONNX 返回 True（会产生电音）。
 
     判据与实现都在 onnx_engine.onnx_is_legacy，这里只做懒加载转发：
     server 启动时不 import onnxruntime，避免拉长冷启动。
@@ -794,14 +794,14 @@ def model_onnx_status(model_name):
         onnx_path = _onnx_path_for(model_path)
         if os.path.isfile(onnx_path):
             size = os.path.getsize(onnx_path)
-            # 旧版图内带随机节点，会出电音且每次结果都不同，必须重新导出。
+            # 旧版图内带随机节点或 float32 相位累加，会出电音且每次结果都不同，必须重新导出。
             if _onnx_is_legacy(onnx_path):
                 return jsonify({
                     'success': True,
                     'state': 'legacy',
                     'size': size,
                     'path': onnx_path,
-                    'error': '这个 ONNX 是旧版导出的（图内带随机节点，会出电音），请重新导出',
+                    'error': '这个 ONNX 是旧版导出的（图内是 float32 相位累加或随机节点，会出电音），请重新导出',
                 })
             return jsonify({
                 'success': True,
@@ -847,14 +847,14 @@ def model_onnx_export(model_name):
             return jsonify({'success': False, 'error': '该模型正在导出'}), 409
         existing = _onnx_path_for(model_path)
         if os.path.isfile(existing):
-            # 旧版图（图内带随机节点、会出电音）直接允许覆盖重导，
+            # 旧版图（图内 float32 相位累加或随机节点、会出电音）直接允许覆盖重导，
             # 否则用户得先手动删一次，多一步且容易困惑。
             if not _onnx_is_legacy(existing):
                 return jsonify({
                     'success': False,
                     'error': '该模型已有 ONNX 文件；要重新导出请先删除'
                 }), 409
-            logger.info("检测到旧版 ONNX（图内带随机节点），将覆盖重新导出: %s", model_name)
+            logger.info("检测到旧版 ONNX（图内 float32 相位累加或随机节点），将覆盖重新导出: %s", model_name)
 
         task = create_task(
             kind='onnx_export',

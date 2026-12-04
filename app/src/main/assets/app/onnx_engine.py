@@ -27,25 +27,25 @@ logger = logging.getLogger(__name__)
 _PROVIDERS = ["XnnpackExecutionProvider", "CPUExecutionProvider"]
 
 
-# 旧版（v0.0.17 及更早）导出的 Synthesizer 图内仍带 RandomNormalLike /
-# RandomUniformLike 随机节点：ONNX 用自己的 RNG，SineGen 的谐波相位初值
-# 与激励噪声跟 PyTorch 不同源，听感就是「莫名其妙的电音」，而且每次转换
-# 都不一样。新版把三处随机（z_p 的 noise、SineGen 的 rand_ini 与
-# noise_source）全提成了显式输入，图变成完全确定的。
+# 旧版导出的 Synthesizer 图不能用：图内要么带随机节点，要么相位累加是
+# float32 —— 两种都会出「莫名其妙的电音」，而且每次转换都不一样。
 #
-# 判据：带 f0 的图里一定有 nsff0；新版的图一定有 rand_ini。
-#   带 nsff0 却没有 rand_ini  => 旧版，会出电音。
-# 无 f0 的图本来就只有一个随机源（z_p 的 noise，v0.0.17 已提成输入），
-# 不存在这个问题。
+# 判据：带 f0 的图里一定有 nsff0；只有把 SineGen 整段移出图的最新版才有
+# sine_waves_ext 输入。
+#   带 nsff0 却没有 sine_waves_ext  => 旧版（v0.0.17 及更早：图内随机节点；
+#                                     v0.0.18/v0.0.19：rand_ini/noise_source
+#                                     提成输入了，但相位累加仍是 float32）。
+# 无 f0 的图本来就只有一个随机源（z_p 的 noise），不存在这个问题。
 #
 # 不用 onnx.load / ORT session 判断：105MB 的 protobuf 加载一次要吃几百 MB
 # 峰值内存，而这里只需要查两个字符串。分块扫描 1MB、留 64 字节重叠防止
 # 名字被切在块边界上。
 _LEGACY_CACHE = {}
+_EXT_MARK = b'sine_waves_ext'
 
 
 def onnx_is_legacy(onnx_path):
-    """图内仍带随机节点的旧版 ONNX 返回 True（会产生电音）。"""
+    """图内仍带随机节点或 float32 相位累加的旧版 ONNX 返回 True（会产生电音）。"""
     try:
         st = os.stat(onnx_path)
     except OSError:
@@ -56,7 +56,7 @@ def onnx_is_legacy(onnx_path):
         return cached
 
     has_f0 = False
-    has_rand_ini = False
+    has_ext = False
     overlap = 64
     try:
         with open(onnx_path, 'rb') as fp:
@@ -68,17 +68,120 @@ def onnx_is_legacy(onnx_path):
                 buf = tail + chunk
                 if b'nsff0' in buf:
                     has_f0 = True
-                if b'rand_ini' in buf:
-                    has_rand_ini = True
-                if has_f0 and has_rand_ini:
+                if _EXT_MARK in buf:
+                    has_ext = True
+                if has_f0 and has_ext:
                     break
                 tail = buf[-overlap:]
     except OSError:
         return False
 
-    legacy = has_f0 and not has_rand_ini
+    legacy = has_f0 and not has_ext
     _LEGACY_CACHE[key] = legacy
     return legacy
+
+
+def _as_numpy(x):
+    if hasattr(x, "detach"):
+        return x.detach().cpu().numpy()
+    return np.asarray(x)
+
+
+def sine_source(
+    nsff0,
+    upp,
+    sampling_rate,
+    rand_ini=None,
+    noise=None,
+    harmonic_num=0,
+    sine_amp=0.1,
+    noise_std=0.003,
+    voiced_threshold=0,
+):
+    """在图外用 float64 复算 SineGen 的输出，形状 [1, T*upp, dim]。
+
+    与 models.SineGen.forward 逐行等价，唯一区别是两处相位累加与 upp 乘法
+    都走 float64：
+        tmp_over_one = cumsum(rad_values, axis=1) * upp      量级 ~3858
+        sine_phase   = cumsum(rad_values + cumsum_shift)     量级可达 1e5
+    float32 在 1e5 量级的 ULP 是 0.0078（≈0.05 rad 相位噪声），而 ORT 与
+    PyTorch 的累加顺序不同，两边在 % 1 处分叉 —— 实测 T=3858 时相对偏差
+    77%、相关系数掉到 0.756，听感就是忽隐忽现的电音。
+
+    图里不能带 double：ORT 的 Resize(13) 没有 double kernel，导出时直接
+    NOT_IMPLEMENTED。所以整段相位计算必须留在图外，作为普通 float32 输入
+    sine_waves_ext 喂进去。
+
+    Args:
+        nsff0: 每帧基频 [1, T]（torch.Tensor 或 ndarray）
+        upp: 解码器每帧上采样出的采样数（v2 40k 为 400）
+        sampling_rate: SineGen.sampling_rate，等于解码器采样率
+        rand_ini: 谐波相位初值 [1, dim]，不给则现掷
+        noise: 激励噪声 [1, T*upp, dim]，不给则现掷
+    Returns:
+        float32 ndarray [1, T*upp, dim]
+    """
+    f0 = _as_numpy(nsff0).astype(np.float64)
+    if f0.ndim == 2:  # [1, T] -> [1, T, 1]
+        f0 = f0[:, :, None]
+    b, T, _ = f0.shape
+    dim = int(harmonic_num) + 1
+    upp = int(upp)
+    out_len = T * upp
+
+    f0_buf = np.zeros((b, T, dim), dtype=np.float64)
+    f0_buf[:, :, 0] = f0[:, :, 0]
+    for idx in range(int(harmonic_num)):
+        f0_buf[:, :, idx + 1] = f0_buf[:, :, 0] * (idx + 2)
+    rad_values = (f0_buf / float(sampling_rate)) % 1.0
+
+    if rand_ini is None:
+        rand_ini = np.random.rand(b, dim)
+    else:
+        rand_ini = _as_numpy(rand_ini).astype(np.float64).copy()
+    rand_ini[:, 0] = 0.0
+    rad_values[:, 0, :] = rad_values[:, 0, :] + rand_ini
+
+    # 第一次累加：跨 T 帧。量级 ~3858，float32 的 ULP 是 2^-23。
+    tmp_over_one = np.cumsum(rad_values, axis=1, dtype=np.float64) * float(upp)
+
+    # F.interpolate(mode="linear", align_corners=True)：scale = (T-1)/(out_len-1)
+    if T > 1 and out_len > 1:
+        scale = (T - 1) / float(out_len - 1)
+        src = np.arange(out_len, dtype=np.float64) * scale
+        lo = np.floor(src).astype(np.int64)
+        hi = lo + 1
+        lam = src - lo
+        lo = np.clip(lo, 0, T - 1)
+        hi = np.clip(hi, 0, T - 1)
+    else:
+        lo = np.zeros(out_len, dtype=np.int64)
+        hi = lo
+        lam = np.zeros(out_len, dtype=np.float64)
+    lam = lam[None, :, None]
+    tmp_over_one = tmp_over_one[:, lo, :] * (1.0 - lam) + tmp_over_one[:, hi, :] * lam
+
+    # F.interpolate(mode="nearest")：src = floor(i / upp)，就是每帧重复 upp 次
+    rad_up = np.repeat(rad_values, upp, axis=1)
+
+    tmp_over_one = tmp_over_one % 1.0
+    idx_mask = (tmp_over_one[:, 1:, :] - tmp_over_one[:, :-1, :]) < 0
+    cumsum_shift = np.zeros_like(rad_up)
+    cumsum_shift[:, 1:, :] = idx_mask * -1.0
+
+    # 第二次累加：跨 T*upp（v2 40k 下 1.54e6）个元素，相位量级可达 1e5。
+    sine_phase = np.cumsum(rad_up + cumsum_shift, axis=1, dtype=np.float64)
+    sine_waves = np.sin(sine_phase * 2.0 * np.pi) * float(sine_amp)
+
+    uv = (f0 > float(voiced_threshold)).astype(np.float64)
+    uv = np.repeat(uv, upp, axis=1)
+    noise_amp = uv * float(noise_std) + (1.0 - uv) * float(sine_amp) / 3.0
+    if noise is None:
+        noise = np.random.randn(b, out_len, dim)
+    else:
+        noise = _as_numpy(noise).astype(np.float64)
+    sine_waves = sine_waves * uv + noise_amp * noise
+    return sine_waves.astype(np.float32)
 
 
 def _make_session_options(threads):
@@ -161,22 +264,24 @@ class OnnxHubertWrapper:
 class OnnxSynthesizerWrapper:
     """兼容 net_g 接口：infer()，按模型是否含 f0 输入自动适配调用方式"""
 
-    def __init__(self, onnx_path, threads=4, inter_channels=192, upp=400):
+    def __init__(self, onnx_path, threads=4, inter_channels=192, upp=400,
+                 sampling_rate=40000):
         self.opts = _make_session_options(threads)
         logger.info("加载 Synthesizer ONNX: %s", onnx_path)
         self.session = _create_session(onnx_path, self.opts)
         self.input_names = {i.name for i in self.session.get_inputs()}
         self.has_f0 = "pitch" in self.input_names
-        # 图内三处随机采样已改成显式输入（见 export_onnx 的 wrapper 注释）：
-        #   noise        [1, inter_channels, T]  z_p 的采样噪声
-        #   rand_ini     [1, 1]                  SineGen 谐波相位初值
-        #   noise_source [1, T*upp, 1]           SineGen 激励噪声
-        # inter_channels / upp 都由调用方从 checkpoint 的 config 里取出来传进来。
+        # 图内两处随机采样已改成显式输入（见 export_onnx 的 wrapper 注释）：
+        #   noise           [1, inter_channels, T]  z_p 的采样噪声
+        #   sine_waves_ext  [1, T*upp, 1]          SineGen 整段输出（含 rand_ini
+        #                                          与激励噪声，图外用 float64 算）
+        # inter_channels / upp / sampling_rate 都由调用方从 checkpoint 的
+        # config 里取出来传进来。
         self.needs_noise = "noise" in self.input_names
-        self.needs_rand_ini = "rand_ini" in self.input_names
-        self.needs_noise_source = "noise_source" in self.input_names
+        self.needs_sine_ext = "sine_waves_ext" in self.input_names
         self.inter_channels = int(inter_channels)
         self.upp = int(upp)
+        self.sampling_rate = int(sampling_rate)
 
     def infer(self, *args):
         """与 net_g.infer 兼容。
@@ -203,20 +308,32 @@ class OnnxSynthesizerWrapper:
         if nsff0 is not None:
             ort_inputs["nsff0"] = nsff0.detach().cpu().numpy().astype(np.float32)
         # m_p 的形状是 [b, inter_channels, t]，t 就是 phone 的帧数；
-        # dec 把每帧上采样成 upp 个采样，所以激励噪声长度是 t*upp。
+        # dec 把每帧上采样成 upp 个采样，所以 SineGen 输出长度是 t*upp。
         frames = int(ort_inputs["phone"].shape[1])
         if self.needs_noise:
             ort_inputs["noise"] = np.random.randn(
                 1, self.inter_channels, frames
             ).astype(np.float32)
-        if self.needs_rand_ini:
+        if self.needs_sine_ext:
             # SineGen.dim = harmonic_num + 1，RVC 的 GeneratorNSF 固定
-            # harmonic_num=0，且 rand_ini[:, 0] 会被置零，所以这里是全 0。
-            ort_inputs["rand_ini"] = np.zeros((1, 1), dtype=np.float32)
-        if self.needs_noise_source:
-            ort_inputs["noise_source"] = np.random.randn(
-                1, frames * self.upp, 1
-            ).astype(np.float32)
+            # harmonic_num=0，且 rand_ini[:, 0] 会被置零，所以 rand_ini 传全 0。
+            # 相位累加在图内是 float32，ORT 与 PyTorch 的累加顺序不同，
+            # % 1 处分叉会炸成 2π 级相位差 —— 所以整段在图外用 float64 算。
+            ort_inputs["sine_waves_ext"] = sine_source(
+                nsff0,
+                self.upp,
+                self.sampling_rate,
+                rand_ini=np.zeros((1, 1), dtype=np.float32),
+            )
+
+        # 导出器会把没有消费者的图输入剪掉。SineGen 整段移出图之后，
+        # nsff0 在图里就没有任何消费者了（SourceModuleHnNSF 传了 sine_waves
+        # 就完全跳过 l_sin_gen，形参 x 变成死参数），导出的图里因此没有
+        # nsff0 这个输入名 —— 而 f0 信息是通过 sine_waves_ext 传进图的，
+        # 图本身是完整的。这里按 session 实际声明的输入名过滤一遍：
+        # 多喂一个不存在的名字，ORT 会直接抛
+        # InvalidArgument: INVALID_ARGUMENT: Invalid input name: nsff0。
+        ort_inputs = {k: v for k, v in ort_inputs.items() if k in self.input_names}
 
         audio = self.session.run(["audio"], ort_inputs)[0]  # [1, 1, samples]
         logger.info(

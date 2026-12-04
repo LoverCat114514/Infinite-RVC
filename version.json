@@ -1,9 +1,9 @@
 {
-  "versionName": "0.0.13",
-  "versionCode": 13,
-  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.13/Infinite-RVC-v0.0.13.apk",
-  "sha256": "be7dcf0b02f1c9cc86758bceec5465347eb136865dd42360e6be0ba4aa5778f4",
-  "size": 9561273,
+  "versionName": "0.0.21",
+  "versionCode": 21,
+  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.21/Infinite-RVC-v0.0.21.apk",
+  "sha256": "11b7ef50f719b7f20b20fdc109e55f247be367e93647a3520bab81a821a7e167",
+  "size": 9581753,
   "mandatory": false,
-  "notes": "修复进度卡 5% 与后端静默死亡。"
+  "notes": "Synthesizer ONNX 加速：相位累加改为图外 float64，电音消失；修 ONNX 转换 Invalid input name: nsff0；作品历史删除不再叠层。"
 }

@@ -31,10 +31,24 @@ import sys
 
 import torch
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 OP_SET = 17  # onnxruntime >= 1.17 均支持
+
+
+def _sine_source():
+    """懒加载 onnx_engine.sine_source。
+
+    onnx_engine 顶层 import onnxruntime，而 onnxruntime 在 proot 里直到
+    bootstrap 装完依赖才存在；导出脚本本身（PC 端跑 export_hubert）不该
+    因为缺它而 import 失败，所以放到函数里按需取。
+    """
+    from onnx_engine import sine_source
+
+    return sine_source
 
 
 def export_hubert(hubert_path, out_dir, opset=OP_SET):
@@ -120,10 +134,18 @@ class SynthF0Wrapper(torch.nn.Module):
     把 noise 提成图的显式输入后，图完全确定：同一组输入必然同一份输出，
     校验才能真的校验，转换结果也稳定可复现。
 
-    解码器里的 SineGen 还有两处同类随机（谐波相位初值 rand_ini 与激励噪声
-    noise_source），同样提成显式输入。少了它们，图里仍留着
-    RandomUniformLike / RandomNormalLike 两个节点，校验依旧在比两个随机样本，
-    而且 ONNX 与 PyTorch 的相位起点不同源，听起来就是忽隐忽现的电音。
+    解码器里的 SineGen 是电音的根源：它的相位累加器 tmp_over_one 要跨
+    T 帧累加后再乘 upp 取 % 1（T=3858 时量级 ~3858，float32 的 ULP 是
+    2^-23），第二次 cumsum 更是跨 T*upp（v2 40k 下 1.54e6）个元素、相位
+    量级可达 1e5（float32 的 ULP 0.0078 ≈ 0.05 rad 相位噪声）。PyTorch 与
+    ORT 的 float32 累加策略不同，两边在 % 1 处分叉，实测 T=3858 时相对
+    偏差 77%、相关系数掉到 0.756 —— 听感就是忽隐忽现的电音。
+
+    把 cumsum 提到 float64 能解决精度，但 ORT 的 Resize(13) 没有 double
+    kernel，图里一带 double 就直接 NOT_IMPLEMENTED。所以改为整段移出图：
+    onnx_engine.sine_source() 用 numpy float64 算好 SineGen 的输出，作为
+    显式输入 sine_waves_ext 喂进来，图里因此没有 SineGen、没有 double、
+    也没有 rand_ini / noise_source 两个随机输入。
     """
 
     def __init__(self, net_g):
@@ -131,15 +153,13 @@ class SynthF0Wrapper(torch.nn.Module):
         self.net_g = net_g
 
     def forward(
-        self, phone, phone_lengths, pitch, nsff0, sid, noise, rand_ini, noise_source
+        self, phone, phone_lengths, pitch, nsff0, sid, noise, sine_waves_ext
     ):
         g = self.net_g.emb_g(sid).unsqueeze(-1)
         m_p, logs_p, x_mask = self.net_g.enc_p(phone, pitch, phone_lengths)
         z_p = (m_p + torch.exp(logs_p) * noise * 0.66666) * x_mask
         z = self.net_g.flow(z_p, x_mask, g=g, reverse=True)
-        o = self.net_g.dec(
-            z * x_mask, nsff0, g=g, rand_ini=rand_ini, noise=noise_source
-        )
+        o = self.net_g.dec(z * x_mask, nsff0, g=g, sine_waves=sine_waves_ext)
         return o, x_mask
 
 
@@ -239,17 +259,26 @@ def ensure_onnx(progress=None):
     _progress(progress, 4, "onnx 依赖就绪")
 
 
-def _dummy_inputs(T, version, if_f0, inter_channels, upp, input_names=None):
+def _dummy_inputs(
+    T, version, if_f0, inter_channels, upp, sampling_rate=40000, input_names=None
+):
     """造一组导出/校验用的假输入。
 
-    三处随机源都要显式给，图才不会带随机节点：
-      noise        [1, inter_channels, T]  enc_p 之后 z_p 的采样噪声
-      rand_ini     [1, dim]                SineGen 谐波相位初值（dim=1 时恒 0）
-      noise_source [1, T*upp, 1]           SineGen 激励噪声
+    图里的随机源分两种：
+      noise          [1, inter_channels, T]  enc_p 之后 z_p 的采样噪声（仍在图内使用）
+      sine_waves_ext [1, T*upp, dim]         SineGen 的完整输出（整段移出图）
+
+    有 f0 的模型把 SineGen 整段移出了图：相位累加在 T*upp（v2 40k 下 1.54e6）
+    个元素上做 float32 cumsum，PyTorch 与 ORT 的累加策略不同，两边在 % 1
+    处分叉，实测 T=3858 相对偏差 77%。提到 float64 也不行 —— ORT 的
+    Resize(13) 没有 double kernel，图里一带 double 就 NOT_IMPLEMENTED。
+    所以改由 onnx_engine.sine_source() 在图外算好，作为普通输入喂进来。
 
     Returns:
         (args, feed): args 是喂给 wrapper 的 torch 元组，
-        feed 是喂给 ORT session 的 numpy 字典（按 input_names 过滤）。
+        feed 是喂给 ORT session 的 numpy 字典。input_names 只用来决定
+        *额外* 保留哪些喂法（nsff0 被导出器剪掉后仍可能想喂），真正的
+        输入集合对齐由 verify_synthesizer 的 expected/ignored 断言负责。
     """
     dim = 768 if version == "v2" else 256
     phone = torch.randn(1, T, dim, dtype=torch.float32)
@@ -257,13 +286,19 @@ def _dummy_inputs(T, version, if_f0, inter_channels, upp, input_names=None):
     sid = torch.tensor([0], dtype=torch.long)
     # 形状必须和 enc_p 出来的 m_p 一致：[b, inter_channels, t]
     noise = torch.randn(1, inter_channels, T, dtype=torch.float32)
-    # 只有 GeneratorNSF（有 f0 模型）才有 SineGen 的两处随机
-    rand_ini = torch.zeros(1, 1, dtype=torch.float32)
-    noise_source = torch.randn(1, T * upp, 1, dtype=torch.float32)
     if if_f0 == 1:
         pitch = torch.randint(1, 256, (1, T), dtype=torch.long)
         nsff0 = torch.rand(1, T, dtype=torch.float32)
-        args = (phone, phone_lengths, pitch, nsff0, sid, noise, rand_ini, noise_source)
+        # SineGen 的两个随机源在图外掷，图里因此没有随机节点
+        rand_ini = torch.zeros(1, 1, dtype=torch.float32)
+        noise_source = torch.randn(1, T * upp, 1, dtype=torch.float32)
+        sine_ext = _sine_source()(
+            nsff0, upp, sampling_rate, rand_ini=rand_ini, noise=noise_source
+        )
+        # sine_source 返回 float32 ndarray；喂 ORT 用 ndarray，喂
+        # torch.onnx.export 要 torch tensor。
+        sine_ext_t = torch.from_numpy(np.ascontiguousarray(sine_ext))
+        args = (phone, phone_lengths, pitch, nsff0, sid, noise, sine_ext_t)
         feed = {
             "phone": phone.numpy(),
             "phone_lengths": phone_lengths.numpy(),
@@ -271,8 +306,7 @@ def _dummy_inputs(T, version, if_f0, inter_channels, upp, input_names=None):
             "nsff0": nsff0.numpy(),
             "sid": sid.numpy(),
             "noise": noise.numpy(),
-            "rand_ini": rand_ini.numpy(),
-            "noise_source": noise_source.numpy(),
+            "sine_waves_ext": sine_ext,
         }
     else:
         # Generator 没有 SineGen，只需要 noise
@@ -311,17 +345,19 @@ def _torch_onnx_export(wrapper, args, path, input_names, dynamic_axes, opset):
 
 
 def verify_synthesizer(
-    net_g, onnx_path, version, if_f0, inter_channels, upp, thred=0.05
+    net_g, onnx_path, version, if_f0, inter_channels, upp, sampling_rate=40000,
+    thred=0.05,
 ):
     """用 ORT 跑一遍导出的图，与 PyTorch 输出逐元素比对。
 
     dynamic_axes 写错、或者某个算子在 ORT 上行为有差异，在这里就会暴露；
     比等到用户下一次转换时才报「ORT 解析错误」要早得多。
 
-    比对能成立的前提是两边用**同一份 noise**：noise 现在是图的显式输入，
-    所以直接把同一张 numpy 数组分别喂给 wrapper 和 ORT session。
-    如果图里没有 noise 输入（说明还在用图内 RandomNormalLike），
-    两侧就是两个独立样本，比对结果没有意义，直接判失败。
+    比对能成立的前提是两边用**同一份**随机量与激励源：
+      noise          z_p 的采样噪声，仍在图内使用
+      sine_waves_ext SineGen 的输出，整段在图外用 float64 算好
+    同时还要校验图的输入集合与推理端喂的完全一致（见下面 expected/ignored），
+    免得「导出阶段校验通过、真机一转换才炸」。
 
     Returns:
         最大相对误差（相对 PyTorch 输出的峰值）。
@@ -339,16 +375,30 @@ def verify_synthesizer(
         onnx_path, sess_options=so, providers=["CPUExecutionProvider"]
     )
     names = {i.name for i in sess.get_inputs()}
-    # 有 f0 的模型走 GeneratorNSF，三处随机都要显式；无 f0 走 Generator，只有 noise
-    required = ["noise"]
+    # 推理端（onnx_engine.OnnxSynthesizerWrapper.infer）会喂且只会喂下面这些输入，
+    # 两边必须严格对齐：
+    #   少了 —— 推理端按 session 实际输入名过滤后静默不喂，图按缺输入算，输出是错的
+    #           但不报错，比到用户面前才发现要晚得多；
+    #   多了 —— 推理端不认识，ORT 直接抛 Invalid input name。
+    # nsff0 例外：SineGen 整段移出图之后它在图里没有消费者（SourceModuleHnNSF 传了
+    # sine_waves 就完全跳过 l_sin_gen，形参 x 变成死参数），会被导出器剪掉。f0 信息
+    # 走 sine_waves_ext，图是完整的，所以它在不在都合法：推理端按 session 实际输入
+    # 名过滤喂法（onnx_engine.infer），在就喂、不在就不喂。
+    expected = ["phone", "phone_lengths", "sid", "noise"]
     if if_f0 == 1:
-        required += ["rand_ini", "noise_source"]
-    missing = [n for n in required if n not in names]
+        expected += ["pitch", "sine_waves_ext"]
+    ignored = {"nsff0"}
+    missing = [n for n in expected if n not in names]
     if missing:
         raise RuntimeError(
-            "导出的图里缺少显式随机源输入 %s：图内仍带随机节点，"
-            "ONNX 与 PyTorch 会得到两个独立样本，无法逐元素比对"
+            "导出的图缺少输入 %s：推理端不会喂它，转换会静默出错"
             % ", ".join(missing)
+        )
+    extra = sorted(names - set(expected) - ignored)
+    if extra:
+        raise RuntimeError(
+            "导出的图多出输入 %s：推理端不喂它，ORT 会直接抛 Invalid input name"
+            % ", ".join(extra)
         )
 
     wrapper = SynthF0Wrapper(net_g) if if_f0 == 1 else SynthNoF0Wrapper(net_g)
@@ -356,7 +406,9 @@ def verify_synthesizer(
     # 64 帧是导出时 trace 用的长度，100 帧用来验证动态轴真的生效
     for T in (64, 100):
         torch.manual_seed(1234)
-        args, feed = _dummy_inputs(T, version, if_f0, inter_channels, upp, names)
+        args, feed = _dummy_inputs(
+            T, version, if_f0, inter_channels, upp, sampling_rate, names
+        )
         with torch.no_grad():
             ref = wrapper(*args)[0].numpy()
         got = sess.run(["audio"], feed)[0]
@@ -382,7 +434,7 @@ def export_synthesizer(pth_path, out_dir, opset=OP_SET, progress=None, verify=Tr
     输入: phone [1, T, C] float32, phone_lengths [1] int64, sid [1] int64,
           noise [1, inter_channels, T] float32
           有 f0 模型另含 pitch [1, T] int64, nsff0 [1, T] float32,
-          rand_ini [1, 1] float32, noise_source [1, T*upp, 1] float32
+          sine_waves_ext [1, T*upp, 1] float32（SineGen 输出，图外 float64 算好）
     输出: audio [1, 1, samples] float32
 
     Args:
@@ -407,6 +459,9 @@ def export_synthesizer(pth_path, out_dir, opset=OP_SET, progress=None, verify=Tr
     cpt["config"][-3] = cpt["weight"]["emb_g.weight"].shape[0]
     if_f0 = cpt.get("f0", 1)
     version = cpt.get("version", "v1")
+    # 无 f0 分支拿不到 SineGen.sampling_rate（Generator 没有 m_source），
+    # 只能从 config 尾部取采样率。cpt 下面会被 del 掉，所以先取。
+    cpt_cfg_sr = int(cpt["config"][-1]) if cpt["config"] else 0
 
     klass = {
         ("v1", 1): SynthesizerTrnMs256NSFsid,
@@ -432,19 +487,27 @@ def export_synthesizer(pth_path, out_dir, opset=OP_SET, progress=None, verify=Tr
     # 有 f0 的 GeneratorNSF 自己带 upp；无 f0 的 Generator 没有该属性，
     # 但两个解码器的 upsample_rates 都来自 Synthesizer 的同名字段。
     upp = getattr(net_g.dec, "upp", None) or math.prod(net_g.upsample_rates)
-    args, _ = _dummy_inputs(64, version, if_f0, inter_channels, upp)
+    # SineGen.sampling_rate 就是解码器的采样率（GeneratorNSF 用 sr 建的 m_source）。
+    # GeneratorNSF 自己不保存 sr，所以直接问 SineGen 实例拿。
+    # 无 f0 的 dec 是 Generator，没有 m_source —— 只有 f0 路径才需要这个值，
+    # 无 f0 分支的 _dummy_inputs 根本不用它，但照样不能让它抛 AttributeError。
+    if if_f0 == 1:
+        sampling_rate = int(net_g.dec.m_source.l_sin_gen.sampling_rate)
+    else:
+        sampling_rate = int(cpt_cfg_sr) if cpt_cfg_sr else 40000
+    args, _ = _dummy_inputs(64, version, if_f0, inter_channels, upp, sampling_rate)
     if if_f0 == 1:
         wrapper = SynthF0Wrapper(net_g)
         input_names = [
             "phone", "phone_lengths", "pitch", "nsff0", "sid",
-            "noise", "rand_ini", "noise_source",
+            "noise", "sine_waves_ext",
         ]
         dynamic_axes = {
             "phone": {1: "frames"},
             "pitch": {1: "frames"},
             "nsff0": {1: "frames"},
             "noise": {2: "frames"},
-            "noise_source": {1: "samples"},
+            "sine_waves_ext": {1: "samples"},
             "audio": {2: "samples"},
         }
     else:
@@ -464,7 +527,9 @@ def export_synthesizer(pth_path, out_dir, opset=OP_SET, progress=None, verify=Tr
     rel = None
     if verify:
         _progress(progress, 80, "校验 ONNX 与 PyTorch 一致性")
-        rel = verify_synthesizer(net_g, path, version, if_f0, inter_channels, upp)
+        rel = verify_synthesizer(
+            net_g, path, version, if_f0, inter_channels, upp, sampling_rate
+        )
 
     size = os.path.getsize(path)
     print("已导出: %s (version=%s, f0=%d, %.0f MB)" % (path, version, if_f0, size / 1048576))
