@@ -279,6 +279,7 @@ class RVCInference:
                 self.version,
                 protect,
                 None,  # f0_file
+                segment_callback,
             )
             
             # 确定输出采样率

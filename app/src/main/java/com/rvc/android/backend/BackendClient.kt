@@ -85,33 +85,77 @@ object BackendClient {
         }
     }
 
+    /** 轮询结果。必须区分「网络抖动」和「后端明确说任务没了」—— */
+    /** 前者可以重试，后者重试一万次也不会有结果。 */
+    sealed class Poll {
+        /** 后端明确答复任务不存在（后端重启过，任务已丢）。 */
+        class Gone(val message: String) : Poll()
+
+        /** 这一次没问到（网络/服务未就绪），可以重试。 */
+        object Retry : Poll()
+
+        class Ok(val status: TaskStatus) : Poll()
+    }
+
     /**
      * 轮询任务状态。
-     * @return null 表示任务不存在
+     *
+     * 旧实现把 404（任务不存在）、网络失败、success=false 全部压成 null，
+     * 调用方只能一律「重试中…」——真机上后端被系统杀掉重启后，任务表是空的，
+     * 界面就会永远停在「查询任务失败，重试中…」，用户看到的就是卡死。
      */
-    fun pollTask(taskId: String): TaskStatus? {
+    fun pollTaskOnce(taskId: String): Poll {
         val req = Request.Builder()
             .url("$BASE/api/task/$taskId")
             .get()
             .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val obj = JSONObject(resp.body?.string() ?: "{}")
-            if (!obj.optBoolean("success", false)) return null
-            val task = obj.optJSONObject("task") ?: return null
-            return TaskStatus(
-                id = task.optString("id"),
-                status = task.optString("status"),
-                stage = task.optString("stage"),
-                progress = task.optInt("progress", 0),
-                message = task.optString("message", ""),
-                error = task.optString("error", ""),
-                outputFile = task.optString("output_file", "").ifEmpty { null },
-                downloadUrl = task.optString("download_url", "").ifEmpty { null },
-                errorType = task.optString("error_type", ""),
-                errorTrace = task.optString("error_trace", ""),
-            )
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 404) {
+                    val body = try {
+                        resp.body?.string() ?: ""
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    val msg = try {
+                        JSONObject(body).optString("error", "")
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    return Poll.Gone(msg.ifEmpty { "后端已重启，任务丢失" })
+                }
+                if (!resp.isSuccessful) return Poll.Retry
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                if (!obj.optBoolean("success", false)) {
+                    val err = obj.optString("error", "")
+                    // success=false 且带「任务不存在」也是明确丢失
+                    return if (err.contains("不存在")) Poll.Gone(err) else Poll.Retry
+                }
+                val task = obj.optJSONObject("task") ?: return Poll.Retry
+                Poll.Ok(
+                    TaskStatus(
+                        id = task.optString("id"),
+                        status = task.optString("status"),
+                        stage = task.optString("stage"),
+                        progress = task.optInt("progress", 0),
+                        message = task.optString("message", ""),
+                        error = task.optString("error", ""),
+                        outputFile = task.optString("output_file", "").ifEmpty { null },
+                        downloadUrl = task.optString("download_url", "").ifEmpty { null },
+                        errorType = task.optString("error_type", ""),
+                        errorTrace = task.optString("error_trace", ""),
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            Poll.Retry
         }
+    }
+
+    /** 兼容旧调用：拿不到明确状态时返回 null。 */
+    fun pollTask(taskId: String): TaskStatus? = when (val r = pollTaskOnce(taskId)) {
+        is Poll.Ok -> r.status
+        else -> null
     }
 
     /**

@@ -80,6 +80,9 @@ class RvcBridgeActivity : RvcMainActivity() {
     private var lastFailedTask: BackendClient.TaskStatus? = null
     private var progressState = ConvertProgressUi()
     private var taskPoll: Runnable? = null
+    // 秒表独立于轮询。轮询是 1500ms 一次，用它的时间差显示秒数会出现
+    // 「有时两秒一跳」——1.5s 间隔向下取整，奇数轮少走一秒、偶数轮补回来。
+    private var elapsedTick: Runnable? = null
     private var serverPoll: Runnable? = null
 
     // ---- 可选组件 ----
@@ -149,7 +152,16 @@ class RvcBridgeActivity : RvcMainActivity() {
         override fun onFixDependency() = handleFixDependency()
         override fun onSelectAudio() = pickAudio()
         override fun onToggleAudioPlay() = toggleAudioPreview()
-        override fun onSeekAudio(progress: Int) = Unit // AudioPlayer 无 seek 能力
+        override fun onSeekAudio(positionMs: Int) {
+            val f = selectedAudio ?: return
+            // 正在播就继续播，没播就只定位不出声 —— 拖动不该自动开始放音
+            val keepPlaying = AudioPlayer.isPlaying(f)
+            AudioPlayer.seekTo(f, positionMs, { playing, error, pos, dur ->
+                coverController.renderSelectedAudio(f.name, humanSize(f.length()), playing)
+                coverController.renderAudioProgress(pos, dur)
+                if (error != null) toast(error)
+            }, autoPlay = keepPlaying)
+        }
         override fun onRemoveAudio() = clearAudio()
         override fun onParamsChanged(p: RvcParamsUi) {
             params = p
@@ -178,7 +190,15 @@ class RvcBridgeActivity : RvcMainActivity() {
         override fun onStartConvert(p: RvcParamsUi, autoDeleteInput: Boolean) =
             startConvert(p, autoDeleteInput)
         override fun onToggleResultPlay() = toggleResultPreview()
-        override fun onSeekResult(progress: Int) = Unit
+        override fun onSeekResult(positionMs: Int) {
+            val f = resultFile ?: return
+            val keepPlaying = AudioPlayer.isPlaying(f)
+            AudioPlayer.seekTo(f, positionMs, { playing, error, pos, dur ->
+                renderResultPlaying(playing)
+                coverController.renderResultProgress(pos, dur)
+                if (error != null) toast(error)
+            }, autoPlay = keepPlaying)
+        }
         override fun onDownloadResult(outputFilename: String) = exportResult()
         override fun onConvertAgain() = resetForAnotherRun()
     }
@@ -669,8 +689,9 @@ class RvcBridgeActivity : RvcMainActivity() {
 
     private fun toggleAudioPreview() {
         val f = selectedAudio ?: return
-        AudioPlayer.toggle(f) { playing, error ->
+        AudioPlayer.toggle(f) { playing, error, pos, dur ->
             coverController.renderSelectedAudio(f.name, humanSize(f.length()), playing)
+            coverController.renderAudioProgress(pos, dur)
             if (error != null) toast(error)
         }
     }
@@ -699,6 +720,11 @@ class RvcBridgeActivity : RvcMainActivity() {
                 if (dest != null) {
                     selectedAudio = dest
                     coverController.renderSelectedAudio(dest.name, humanSize(dest.length()), false)
+                    // 导入后立刻量时长：SeekBar 的 max 为 0 时滑块不可拖，
+                    // 而 max 只有在播放器准备完成时才会被设上。用户导入后
+                    // 直接拖，就会遇到"拖不动"。
+                    val dur = AudioPlayer.probeDuration(dest)
+                    coverController.renderAudioProgress(0, dur)
                     refreshStorage()
                 }
             }
@@ -774,6 +800,7 @@ class RvcBridgeActivity : RvcMainActivity() {
         coverController.renderResult(null)
         convertStartedAt = System.currentTimeMillis()
         convertAutoDelete = autoDeleteInput
+        startElapsedTicker()
 
         Thread {
             try {
@@ -816,22 +843,80 @@ class RvcBridgeActivity : RvcMainActivity() {
 
     private fun pollTask(taskId: String) {
         stopTaskPoll()
+        // 连续拿不到状态就放弃：后端整个进程死掉时 HTTP 会一直连不上，
+        // 只靠 404 判断不够。60 次 × 3 秒 ≈ 3 分钟，足够覆盖后端重启。
+        var retries = 0
         val r = object : Runnable {
             override fun run() {
                 Thread {
-                    val st = try {
-                        BackendClient.pollTask(taskId)
+                    val poll = try {
+                        BackendClient.pollTaskOnce(taskId)
                     } catch (_: Exception) {
-                        null
+                        BackendClient.Poll.Retry
                     }
                     ui.post {
+                        if (poll is BackendClient.Poll.Gone) {
+                            // 后端重启过，内存里的任务表已经没了。
+                            // 继续重试毫无意义，直接告诉用户发生了什么。
+                            val lost = BackendClient.TaskStatus(
+                                id = taskId,
+                                status = "failed",
+                                stage = "后端中断",
+                                progress = progressState.progress,
+                                message = "",
+                                error = poll.message.ifEmpty { "后端已重启，任务丢失" } +
+                                    "（转换期间后端进程被系统结束，通常是内存不足）",
+                                outputFile = null,
+                                downloadUrl = null,
+                            )
+                            lastFailedTask = lost
+                            progressState = ConvertProgressUi(
+                                running = false,
+                                progress = progressState.progress,
+                                stage = "后端中断",
+                                message = "",
+                                error = lost.error,
+                            )
+                            coverController.renderConvertProgress(progressState)
+                            stopTaskPoll()
+                            return@post
+                        }
+                        val st = (poll as? BackendClient.Poll.Ok)?.status
                         if (st == null) {
-                            progressState = progressState.copy(message = "查询任务失败，重试中…")
+                            retries++
+                            if (retries > MAX_POLL_RETRIES) {
+                                val lost = BackendClient.TaskStatus(
+                                    id = taskId,
+                                    status = "failed",
+                                    stage = "后端中断",
+                                    progress = progressState.progress,
+                                    message = "",
+                                    error = "后端连续 ${MAX_POLL_RETRIES} 次无响应，任务已丢失" +
+                                        "（后端进程可能已被系统结束，通常是内存不足）",
+                                    outputFile = null,
+                                    downloadUrl = null,
+                                )
+                                lastFailedTask = lost
+                                progressState = ConvertProgressUi(
+                                    running = false,
+                                    progress = progressState.progress,
+                                    stage = "后端中断",
+                                    message = "",
+                                    error = lost.error,
+                                )
+                                coverController.renderConvertProgress(progressState)
+                                stopTaskPoll()
+                                return@post
+                            }
+                            progressState = progressState.copy(
+                                message = "查询任务失败，重试中…（$retries/$MAX_POLL_RETRIES）"
+                            )
                             coverController.renderConvertProgress(progressState)
                             ui.postDelayed(this, 3000)
                             return@post
                         }
-                        val elapsed = (System.currentTimeMillis() - convertStartedAt) / 1000
+                        retries = 0
+                        val elapsed = elapsedSec()
                         when (st.status) {
                             "done" -> {
                                 progressState = ConvertProgressUi(
@@ -871,7 +956,8 @@ class RvcBridgeActivity : RvcMainActivity() {
                                     stage = st.stage.ifEmpty { "处理中" },
                                     message = st.message.ifEmpty {
                                         if (st.stage.isNotEmpty()) st.stage else "处理中…"
-                                    }
+                                    },
+                                    elapsedSec = elapsed
                                 )
                                 coverController.renderConvertProgress(progressState)
                                 ui.postDelayed(this, 1500)
@@ -888,6 +974,37 @@ class RvcBridgeActivity : RvcMainActivity() {
     private fun stopTaskPoll() {
         taskPoll?.let { ui.removeCallbacks(it) }
         taskPoll = null
+        stopElapsedTicker()
+    }
+
+    /**
+     * 独立秒表。
+     *
+     * 之前秒数是在轮询回调里算的：轮询 1500ms 一次，`/1000` 向下取整，
+     * 于是 t=1.5s 显示 1、t=3.0s 显示 3 —— 看起来就是「有时两秒一跳」。
+     * 现在秒表自己每秒走一次，轮询只管拿后端进度。
+     */
+    private fun elapsedSec(): Long =
+        ((System.currentTimeMillis() - convertStartedAt) / 1000L).coerceAtLeast(0L)
+
+    private fun startElapsedTicker() {
+        stopElapsedTicker()
+        val r = object : Runnable {
+            override fun run() {
+                if (!progressState.running) return
+                val sec = (System.currentTimeMillis() - convertStartedAt) / 1000L
+                progressState = progressState.copy(elapsedSec = sec)
+                coverController.renderConvertProgress(progressState)
+                ui.postDelayed(this, 1000)
+            }
+        }
+        elapsedTick = r
+        ui.postDelayed(r, 1000)
+    }
+
+    private fun stopElapsedTicker() {
+        elapsedTick?.let { ui.removeCallbacks(it) }
+        elapsedTick = null
     }
 
     private fun finishTask(st: BackendClient.TaskStatus, label: String, elapsed: Long) {
@@ -921,6 +1038,7 @@ class RvcBridgeActivity : RvcMainActivity() {
                     downloadUrl = st.downloadUrl ?: ""
                 )
             )
+            coverController.renderResultProgress(0, AudioPlayer.probeDuration(dest))
             stopTaskPoll()
             refreshStorage()
             return
@@ -939,6 +1057,7 @@ class RvcBridgeActivity : RvcMainActivity() {
                             downloadUrl = st.downloadUrl ?: ""
                         )
                     )
+                    coverController.renderResultProgress(0, AudioPlayer.probeDuration(dest))
                     stopTaskPoll()
                     refreshStorage()
                 }
@@ -955,18 +1074,25 @@ class RvcBridgeActivity : RvcMainActivity() {
 
     private fun toggleResultPreview() {
         val f = resultFile ?: return
-        AudioPlayer.toggle(f) { playing, error ->
-            coverController.renderResult(
-                ConvertResultUi(
-                    outputFilename = f.name,
-                    statusText = progressState.stage,
-                    elapsedText = "",
-                    downloadUrl = ""
-                ),
-                playing
-            )
+        AudioPlayer.toggle(f) { playing, error, pos, dur ->
+            renderResultPlaying(playing)
+            coverController.renderResultProgress(pos, dur)
             if (error != null) toast(error)
         }
+    }
+
+    /** 只刷新成品卡的播放按钮图标，不重建整张卡（重建会把进度条清零）。 */
+    private fun renderResultPlaying(playing: Boolean) {
+        val f = resultFile ?: return
+        coverController.renderResult(
+            ConvertResultUi(
+                outputFilename = f.name,
+                statusText = progressState.stage,
+                elapsedText = "",
+                downloadUrl = ""
+            ),
+            playing
+        )
     }
 
     private fun exportResult() {
@@ -1622,7 +1748,7 @@ class RvcBridgeActivity : RvcMainActivity() {
             toast("音频文件已不存在")
             return
         }
-        AudioPlayer.toggle(file) { playing, error ->
+        AudioPlayer.toggle(file) { playing, error, _, _ ->
             if (error != null) toast(error) else if (playing) toast("开始播放")
         }
     }
@@ -2063,5 +2189,8 @@ class RvcBridgeActivity : RvcMainActivity() {
         const val RC_PICK_AUDIO = 1002
         const val RC_PERM = 1003
         const val RC_PICK_INDEX = 1004
+
+        /** 轮询连续失败上限：3 秒一次，约 3 分钟。后端重启通常 10~30 秒内完成。 */
+        const val MAX_POLL_RETRIES = 60
     }
 }

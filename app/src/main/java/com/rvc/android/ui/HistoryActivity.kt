@@ -213,7 +213,7 @@ class HistoryActivity : AppCompatActivity() {
             toast("音频文件已不存在")
             return
         }
-        AudioPlayer.toggle(file) { playing, error ->
+        AudioPlayer.toggle(file) { playing, error, _, _ ->
             if (error != null) toast(error) else if (playing) toast("开始播放")
         }
     }

@@ -561,7 +561,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 播放状态回调：按钮文案跟着真实播放状态走，出错时给出原因。 */
     private fun previewListener(button: android.widget.TextView) =
-        AudioPlayer.Listener { playing, error ->
+        AudioPlayer.Listener { playing, error, _, _ ->
             button.text = if (playing) "停止" else getString(R.string.result_play)
             if (error != null) toast(error)
         }
@@ -746,12 +746,24 @@ class MainActivity : AppCompatActivity() {
         val r = object : Runnable {
             override fun run() {
                 Thread {
-                    val st = try {
-                        BackendClient.pollTask(taskId)
+                    val poll = try {
+                        BackendClient.pollTaskOnce(taskId)
                     } catch (_: Exception) {
-                        null
+                        BackendClient.Poll.Retry
                     }
                     ui.post {
+                        if (poll is BackendClient.Poll.Gone) {
+                            // 后端重启导致任务丢失：明确失败，不再无限重试
+                            settleProgress(0)
+                            resultStatus.text = "后端中断"
+                            convertMessage.text =
+                                poll.message.ifEmpty { "后端已重启，任务丢失" } +
+                                    "（后端进程被系统结束，通常是内存不足）"
+                            resetConvertButton()
+                            stopTaskPoll()
+                            return@post
+                        }
+                        val st = (poll as? BackendClient.Poll.Ok)?.status
                         if (st == null) {
                             convertMessage.text = "查询任务失败，重试中…"
                             ui.postDelayed(this, 3000)

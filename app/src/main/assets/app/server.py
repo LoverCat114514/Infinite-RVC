@@ -39,6 +39,8 @@ import re
 import time
 import threading
 import traceback
+import faulthandler
+import atexit
 from pathlib import Path
 from datetime import datetime
 
@@ -73,6 +75,19 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+# 原生崩溃（SIGSEGV / SIGABRT / std::future_error）不会走 Python 的 except，
+# 进程直接消失，server.log 里只剩最后一行普通日志 —— 真机上的表现就是
+# 「进度卡在 5%，然后后端悄悄重启了，一句报错都没有」。
+# faulthandler 把原生栈直接写进独立文件，下次能看到到底死在哪一步。
+CRASH_LOG = os.path.join(current_dir, '.state', 'crash.log')
+try:
+    os.makedirs(os.path.dirname(CRASH_LOG), exist_ok=True)
+    _crash_fp = open(CRASH_LOG, 'a', encoding='utf-8', buffering=1)
+    faulthandler.enable(file=_crash_fp, all_threads=True)
+    atexit.register(faulthandler.disable)
+except Exception:
+    _crash_fp = None
 
 # 创建Flask应用
 app = Flask(__name__,
@@ -193,6 +208,66 @@ STAGE_FAILED = '失败'
 STAGE_PARTIAL = '部分完成'
 
 
+# 任务账本：TASKS 是纯内存字典，进程一死就全没了，前端轮询只会拿到 404，
+# 分不清「任务不存在」和「后端刚重启过、任务丢了」。落一份账本到磁盘，
+# 重启后就能把 404 翻译成「后端中断，任务丢失」，而不是让界面无限重试。
+TASKS_FILE = os.path.join(current_dir, '.state', 'tasks.json')
+TASKS_KEEP = 50
+
+
+def _load_task_ledger():
+    try:
+        with open(TASKS_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_task_ledger():
+    """把内存任务表刷到磁盘。失败只记日志，绝不影响转换主流程。"""
+    try:
+        with TASKS_LOCK:
+            items = sorted(
+                TASKS.values(),
+                key=lambda t: t.get('created_at') or '',
+                reverse=True,
+            )[:TASKS_KEEP]
+        os.makedirs(os.path.dirname(TASKS_FILE), exist_ok=True)
+        temp = TASKS_FILE + '.tmp'
+        with open(temp, 'w', encoding='utf-8') as f:
+            json.dump(items, f, ensure_ascii=False)
+        os.replace(temp, TASKS_FILE)
+    except Exception as exc:
+        logger.warning('任务账本写入失败: %s', exc)
+
+
+def _recover_task_ledger():
+    """启动时把上次没跑完的任务标成「后端中断」，让前端拿到明确结论。"""
+    items = _load_task_ledger()
+    if not items:
+        return 0
+    changed = 0
+    now = datetime.now().isoformat(timespec='seconds')
+    with TASKS_LOCK:
+        for item in items:
+            tid = item.get('id')
+            if not tid:
+                continue
+            if item.get('status') in ('pending', 'running'):
+                item['status'] = 'failed'
+                item['stage'] = STAGE_FAILED
+                item['error'] = '后端进程中断（多为内存不足被系统结束），任务已丢失'
+                item['message'] = '后端中断，请重试或改用更短的音频'
+                item['finished_at'] = now
+                changed += 1
+            TASKS[tid] = item
+    if changed:
+        logger.warning('任务账本恢复: %d 个中断任务已标记失败', changed)
+    _save_task_ledger()
+    return changed
+
+
 def create_task(**fields):
     task_id = uuid.uuid4().hex
     task = {
@@ -214,6 +289,7 @@ def create_task(**fields):
     task.update(fields)
     with TASKS_LOCK:
         TASKS[task_id] = task
+    _save_task_ledger()
     return task
 
 
@@ -223,6 +299,11 @@ def update_task(task_id, **fields):
         if task is None:
             return
         task.update(fields)
+        snapshot = dict(task)
+    # 只有终态或阶段切换才落盘：进度回调每段都会调 update_task，
+    # 每段都刷盘会让慢速 eMMC 上的转换变慢。
+    if snapshot.get('status') in ('done', 'failed', 'partial') or 'stage' in fields:
+        _save_task_ledger()
 
 
 def get_task(task_id):
@@ -787,6 +868,19 @@ def _convert_worker(task_id, input_path, model_path, index_path, output_path,
     parts_dir = os.path.join(PARTS_DIR, task_id)
     os.makedirs(parts_dir, exist_ok=True)
 
+    # 总时长：用来把「已处理秒数」换算成百分比。
+    # 之前是按「每段约 30 秒」估算总段数，但 pipeline 的实际切点是
+    # x_center（内存受限配置下 38 秒、充足配置下 60 秒）而不是 30 秒，
+    # 估算值系统性地偏大，进度就会长期卡在很低的百分比上不动。
+    # 直接累计每段真实采样数最准，也跟切点配置无关。
+    total_sec = [0.0]
+    try:
+        import librosa
+        total_sec[0] = float(librosa.get_duration(filename=input_path))
+    except Exception:
+        logger.warning("无法读取音频总时长，进度将按段数估算")
+    processed_sec = [0.0]
+
     def segment_callback(seg):
         """每推理完一段立即落盘分片 WAV（崩溃不丢已完成部分）。"""
         with seg_lock:
@@ -795,19 +889,21 @@ def _convert_worker(task_id, input_path, model_path, index_path, output_path,
         tgt_sr = getattr(inference, 'tgt_sr', None) or 16000
         part_path = os.path.join(parts_dir, f"seg_{idx}.wav")
         wavfile.write(part_path, tgt_sr, seg)
-        # 进度估算：按音频时长估算总段数，每段约 30 秒音频
-        try:
-            import librosa
-            dur = librosa.get_duration(filename=input_path)
-            est_total = max(1, int(dur / 30))
-            pct = min(95.0, int(idx / est_total * 100))
-        except Exception:
-            pct = min(95.0, idx * 5)
+
+        processed_sec[0] += float(len(seg)) / float(tgt_sr)
+        if total_sec[0] > 0.05:
+            done_ratio = min(1.0, processed_sec[0] / total_sec[0])
+            # 5% 是「模型已加载」，95% 留给收尾合并，中间线性推进
+            pct = 5 + int(done_ratio * 90)
+            msg = "已处理 %d 段 · %.1fs / %.1fs" % (idx, processed_sec[0], total_sec[0])
+        else:
+            pct = min(95, 5 + idx * 5)
+            msg = "已处理 %d 段" % idx
         update_task(
             task_id,
             stage=STAGE_CONVERTING,
             progress=pct,
-            message=f"已处理 {idx} 段",
+            message=msg,
         )
 
     try:
@@ -1368,6 +1464,25 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     logger.info(f"启动RVC Web服务器: http://{args.host}:{args.port}")
+
+    # 上次没跑完的任务先标成「后端中断」，前端轮询才不会一直拿到 404
+    try:
+        _recover_task_ledger()
+    except Exception as exc:
+        logger.error(f"任务账本恢复失败: {exc}")
+
+    # 内存水位：proot 里 Python 被 OOM 杀掉时不会留任何 Python 层日志，
+    # 先把进程可用的内存上限打出来，出问题时能立刻判断是不是撞了天花板。
+    try:
+        with open('/proc/meminfo', 'r', encoding='utf-8') as f:
+            for line in f:
+                if line.startswith(('MemTotal:', 'MemAvailable:', 'SwapTotal:')):
+                    logger.info('内存 %s', line.strip())
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        logger.info('RLIMIT_AS soft=%s hard=%s', soft, hard)
+    except Exception as exc:
+        logger.warning('读取内存信息失败: %s', exc)
 
     # 不自动清理用户音频与作品：清理只能由用户在 App 内明确触发。
     # 原 24 小时清理与「历史 100 条」的产品语义冲突，取消。

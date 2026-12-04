@@ -200,10 +200,35 @@ object DiagnosticReport {
         appendTail(sb, readTail(bootLog, 128 * 1024), LOG_TAIL_LINES)
         sb.appendLine()
 
+        val appRoot = EnvPaths.appRoot(context)
+
+        // 原生崩溃栈。后端被 SIGKILL/SIGABRT 打死时 Python 的 except 抓不到，
+        // server.log 只会停在最后一行普通日志（真机上的表现就是「卡在 5%」）。
+        // 这份文件是唯一能看出死在哪一步的证据。
+        sb.appendLine("[后端崩溃日志 · crash.log 末 80 行]")
+        val crashLog = File(appRoot, ".state/crash.log")
+        if (crashLog.isFile && crashLog.length() > 0) {
+            appendTail(sb, readTail(crashLog, 64 * 1024), 80)
+        } else {
+            sb.appendLine("（无，说明后端没有发生过原生崩溃）")
+        }
+        sb.appendLine()
+
+        // 任务账本：后端重启后内存任务表会清空，账本里保留着
+        // 上次没跑完的任务与中断原因。
+        sb.appendLine("[任务账本 · 最近 5 条]")
+        val ledger = File(appRoot, ".state/tasks.json")
+        if (ledger.isFile && ledger.length() > 0) {
+            val text = readTail(ledger, 64 * 1024)
+            appendTail(sb, text, 5)
+        } else {
+            sb.appendLine("（无）")
+        }
+        sb.appendLine()
+
         // 权重文件的实际状态：报告的价值在于"一眼看出缺什么"，
         // 让用户去日志里翻文件大小是浪费他的时间。
         sb.appendLine("[推理权重]")
-        val appRoot = EnvPaths.appRoot(context)
         for ((label, rel, minBytes) in listOf(
             Triple("hubert_base.pt", "assets/hubert/hubert_base.pt", 150_000_000L),
             Triple("rmvpe.pt", "assets/rmvpe/rmvpe.pt", 170_000_000L),

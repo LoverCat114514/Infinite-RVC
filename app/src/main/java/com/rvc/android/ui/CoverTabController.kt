@@ -110,6 +110,14 @@ class CoverTabController(
     private var currentModelName: String? = null
     private var currentResultFile: String? = null
 
+    /** 用户正在拖进度条时暂停自动刷新，否则定时器会把手指按住的滑块拽回去。 */
+    private var draggingAudio = false
+    private var draggingResult = false
+    private var audioDurationMs = 0
+    private var resultDurationMs = 0
+    // 上一帧的百分比。秒表每秒回调一次，进度没变就别碰动画。
+    private var lastProgressPct = -1
+
     init {
         setupStaticListeners()
         setupParamSliders()
@@ -133,11 +141,21 @@ class CoverTabController(
         btnAudioPlay.setOnClickListener { callbacks.onToggleAudioPlay() }
         btnAudioRemove.setOnClickListener { callbacks.onRemoveAudio() }
         audioSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                if (fromUser) callbacks.onSeekAudio(p)
+            // 拖动过程中不 seek。一次拖动 onProgressChanged 会触发上百次，
+            // 每次都调 MediaPlayer.seekTo 会把主线程和播放器都拖垮，观感是卡住。
+            // 位置只在抬手时提交一次（见 onStopTrackingTouch）。
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) = Unit
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {
+                draggingAudio = true
             }
-            override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-            override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                draggingAudio = false
+                // 抬手时把最终位置再送一次：拖动过程中的 onProgressChanged
+                // 已经连续发过，这里兜住最后一次，保证落点精确。
+                callbacks.onSeekAudio(sb?.progress ?: 0)
+            }
         })
 
         methodChips.setOnCheckedStateChangeListener { _, checkedIds ->
@@ -165,11 +183,16 @@ class CoverTabController(
         }
         btnResultPlay.setOnClickListener { callbacks.onToggleResultPlay() }
         resultSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                if (fromUser) callbacks.onSeekResult(p)
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) = Unit
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {
+                draggingResult = true
             }
-            override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-            override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                draggingResult = false
+                callbacks.onSeekResult(sb?.progress ?: 0)
+            }
         })
         btnResultDownload.setOnClickListener {
             currentResultFile?.let { callbacks.onDownloadResult(it) }
@@ -349,6 +372,9 @@ class CoverTabController(
         if (name.isNullOrEmpty()) {
             audioEmptyBox.visibility = View.VISIBLE
             audioSelectedBox.visibility = View.GONE
+            audioSeekBar.progress = 0
+            audioSeekBar.max = 0
+            audioDurationMs = 0
         } else {
             audioEmptyBox.visibility = View.GONE
             audioSelectedBox.visibility = View.VISIBLE
@@ -356,6 +382,37 @@ class CoverTabController(
             tvAudioSize.text = sizeText.orEmpty()
             btnAudioPlay.setImageResource(if (playing) R.drawable.rvc_ic_pause else R.drawable.rvc_ic_play)
         }
+    }
+
+    /**
+     * 刷新输入音频的播放位置。
+     *
+     * 拖动中直接返回 —— 手指按着滑块时若被定时器改写，滑块会跳回原处，
+     * 用户看到的就是"拖不动"。
+     */
+    fun renderAudioProgress(positionMs: Int, durationMs: Int) {
+        if (draggingAudio) return
+        audioDurationMs = durationMs
+        if (durationMs <= 0) {
+            audioSeekBar.max = 0
+            audioSeekBar.progress = 0
+            return
+        }
+        if (audioSeekBar.max != durationMs) audioSeekBar.max = durationMs
+        audioSeekBar.progress = positionMs.coerceIn(0, durationMs)
+    }
+
+    /** 刷新成品音频的播放位置，拖动中同样不覆盖。 */
+    fun renderResultProgress(positionMs: Int, durationMs: Int) {
+        if (draggingResult) return
+        resultDurationMs = durationMs
+        if (durationMs <= 0) {
+            resultSeekBar.max = 0
+            resultSeekBar.progress = 0
+            return
+        }
+        if (resultSeekBar.max != durationMs) resultSeekBar.max = durationMs
+        resultSeekBar.progress = positionMs.coerceIn(0, durationMs)
     }
 
     fun renderPresets(presetNames: List<String>, activeName: String? = null) {
@@ -406,8 +463,21 @@ class CoverTabController(
         btnConvert.isEnabled = !state.running
         btnConvert.text = if (state.running) "正在转换…" else context.getString(R.string.rvc_cover_start)
         progressCard.visibility = if (state.running || state.error != null) View.VISIBLE else View.GONE
-        convertProgress.setProgressCompat(state.progress.coerceIn(0, 100), true)
-        tvConvertPct.text = String.format(Locale.US, "%d%%", state.progress.coerceIn(0, 100))
+        // 秒表每秒都会进来一次，进度值没变时不要重启动画，
+        // 否则进度条的流动效果会被每秒打断一次，看起来一顿一顿的。
+        val pct = state.progress.coerceIn(0, 100)
+        if (pct != lastProgressPct) {
+            lastProgressPct = pct
+            convertProgress.setProgressCompat(pct, true)
+        }
+        // 百分比旁边带上已用时间。只有百分比的话，用户分不清是卡死了
+        // 还是在慢慢跑 —— 秒数在走就说明还活着。
+        val pctText = String.format(Locale.US, "%d%%", pct)
+        tvConvertPct.text = if (state.elapsedSec > 0) {
+            String.format(Locale.US, "%s · %ds", pctText, state.elapsedSec)
+        } else {
+            pctText
+        }
         tvConvertStage.text = state.error ?: state.stage.ifEmpty { "处理中" }
         tvConvertMsg.text = state.errorTrace ?: state.message
     }
@@ -416,6 +486,9 @@ class CoverTabController(
         currentResultFile = result?.outputFilename
         if (result == null) {
             resultCard.visibility = View.GONE
+            resultSeekBar.progress = 0
+            resultSeekBar.max = 0
+            resultDurationMs = 0
             return
         }
         resultCard.visibility = View.VISIBLE

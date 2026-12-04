@@ -1,4 +1,5 @@
 from io import BytesIO
+import gc
 import os
 from typing import List, Optional, Tuple
 import numpy as np
@@ -541,13 +542,26 @@ class RMVPE:
 
             def get_default_model():
                 model = E2E(4, 1, (2, 2))
-                ckpt = torch.load(model_path, map_location="cpu")
+                # weights_only=True：rmvpe.pt 里只有张量，不需要反序列化任意
+                # Python 对象。torch 的通用 unpickler 会为每个张量保留额外的
+                # 包装对象，173MB 的权重在手机上峰值会明显高于权重本身；
+                # 只读张量这条路能把峰值压下来一截。
+                try:
+                    ckpt = torch.load(model_path, map_location="cpu", weights_only=True)
+                except TypeError:
+                    # torch < 1.13 没有 weights_only 参数
+                    ckpt = torch.load(model_path, map_location="cpu")
                 model.load_state_dict(ckpt)
+                # 显式释放 state_dict：不删的话它要等函数返回才被回收，
+                # 而紧接着的 half()/float() 会再拷一份参数，峰值叠在一起。
+                del ckpt
+                gc.collect()
                 model.eval()
                 if is_half:
                     model = model.half()
                 else:
                     model = model.float()
+                gc.collect()
                 return model
 
             if use_jit:
@@ -591,7 +605,53 @@ class RMVPE:
         # f0 = np.array([10 * (2 ** (cent_pred / 1200)) if cent_pred else 0 for cent_pred in cents_pred])
         return f0
 
+    # 分块长度（采样点）。16k 采样率下 10 秒 = 160000。
+    # 整段一次性送进 mel + 卷积网络时，中间特征图会随音频长度线性增长，
+    # 手机上 proot 里的 Python 很容易撞到内存天花板被 SIGKILL —— 表现为
+    # 「日志停在 Loading rmvpe model，然后后端悄悄重启，没有任何报错」。
+    # 分块处理把峰值从「与音频长度成正比」压成常数，代价只是少量边界重叠。
+    CHUNK_SAMPLES = 160000
+    # 相邻块重叠 0.5 秒，避免切点处的音高跳变；重叠区的结果直接丢弃。
+    OVERLAP_SAMPLES = 8000
+
     def infer_from_audio(self, audio, thred=0.03):
+        audio = np.asarray(audio, dtype=np.float32)
+        total = audio.shape[0]
+        if total <= self.CHUNK_SAMPLES:
+            return self._infer_chunk(audio, thred=thred)
+
+        hop = self.mel_extractor.hop_length
+        step = self.CHUNK_SAMPLES - self.OVERLAP_SAMPLES
+        pieces = []
+        start = 0
+        while start < total:
+            end = min(start + self.CHUNK_SAMPLES, total)
+            piece = self._infer_chunk(audio[start:end], thred=thred)
+            if start > 0:
+                # 丢掉本块头部与上一块重叠的部分，只有第一块保留全部。
+                # 重叠区是同一段音频的两次推理，直接丢弃后者即可。
+                skip = self.OVERLAP_SAMPLES // hop
+                if 0 < skip < piece.shape[0]:
+                    piece = piece[skip:]
+            pieces.append(piece)
+            if end >= total:
+                break
+            start += step
+        f0 = np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
+
+        # 长度对齐：pipeline 后续按 p_len = samples // window 使用 f0，
+        # 分块边界会带来 ±1 帧误差。差一帧在多段拼接时会被 pipeline 的
+        # common 截断吃掉尾巴（表现为最后一点点音频没声音），所以这里
+        # 直接裁/补到整段应有的帧数。
+        want = total // hop
+        if want > 0 and f0.shape[0] != want:
+            if f0.shape[0] > want:
+                f0 = f0[:want]
+            else:
+                f0 = np.pad(f0, (0, want - f0.shape[0]), mode="edge")
+        return f0
+
+    def _infer_chunk(self, audio, thred=0.03):
         # torch.cuda.synchronize()
         t0 = ttime()
         mel = self.mel_extractor(
@@ -615,6 +675,8 @@ class RMVPE:
         # torch.cuda.synchronize()
         t3 = ttime()
         # print("hmvpe:%s\t%s\t%s\t%s"%(t1-t0,t2-t1,t3-t2,t3-t0))
+        # 及时释放中间张量：分块的意义就是让峰值不累积
+        del mel, hidden
         return f0
 
     def to_local_average_cents(self, salience, thred=0.05):

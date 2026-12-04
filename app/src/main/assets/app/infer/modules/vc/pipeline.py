@@ -228,14 +228,23 @@ class Pipeline(object):
             if not hasattr(self, "model_rmvpe"):
                 from infer.lib.rmvpe import RMVPE
 
-                logger.info(
-                    "Loading rmvpe model,%s" % "%s/rmvpe.pt" % os.environ["rmvpe_root"]
+                rmvpe_path = "%s/rmvpe.pt" % os.environ["rmvpe_root"]
+                logger.info("Loading rmvpe model,%s", rmvpe_path)
+                # 模型构建本身就是整条链路的内存峰值点：torch.load 要把
+                # 173MB 的 state_dict 读进内存，再拷进模型参数，峰值接近两倍。
+                # 真机上 proot 里的 Python 一旦撞到内存天花板就是被 SIGKILL，
+                # 不会抛异常、不会留 traceback，server.log 只停在上一行。
+                # 所以构建也走线程降级保护，并逐步打点，死了也知道死在哪。
+                def _build_rmvpe():
+                    logger.info("RMVPE 构建: 开始读取权重")
+                    m = RMVPE(rmvpe_path, is_half=self.is_half, device=self.device)
+                    logger.info("RMVPE 构建: 权重已就绪")
+                    return m
+
+                self.model_rmvpe = run_with_thread_fallback(
+                    _build_rmvpe, what="RMVPE 模型加载"
                 )
-                self.model_rmvpe = RMVPE(
-                    "%s/rmvpe.pt" % os.environ["rmvpe_root"],
-                    is_half=self.is_half,
-                    device=self.device,
-                )
+                logger.info("RMVPE 构建: 完成")
             f0 = run_with_thread_fallback(
                 lambda: self.model_rmvpe.infer_from_audio(x, thred=0.03),
                 what="RMVPE 音高提取",

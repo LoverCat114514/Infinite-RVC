@@ -33,7 +33,9 @@ data class ConvertProgressUi(
     val stage: String = "",
     val message: String = "",
     val error: String? = null,
-    val errorTrace: String? = null
+    val errorTrace: String? = null,
+    /** 已用秒数。0 表示还没开始计时，界面不显示。 */
+    val elapsedSec: Long = 0
 )
 
 data class ConvertResultUi(
@@ -79,7 +81,9 @@ interface CoverCallbacks {
     fun onFixDependency()
     fun onSelectAudio()
     fun onToggleAudioPlay()
-    fun onSeekAudio(progress: Int)
+
+    /** 拖动输入音频进度条，positionMs 是目标播放位置（毫秒）。 */
+    fun onSeekAudio(positionMs: Int)
     fun onRemoveAudio()
     fun onParamsChanged(params: RvcParamsUi)
     fun onSelectPreset(presetName: String)
@@ -89,7 +93,9 @@ interface CoverCallbacks {
     fun onInstallMethodPkg(method: String)
     fun onStartConvert(params: RvcParamsUi, autoDeleteInput: Boolean)
     fun onToggleResultPlay()
-    fun onSeekResult(progress: Int)
+
+    /** 拖动成品进度条，positionMs 是目标播放位置（毫秒）。 */
+    fun onSeekResult(positionMs: Int)
     fun onDownloadResult(outputFilename: String)
     fun onConvertAgain()
 }
