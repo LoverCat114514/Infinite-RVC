@@ -1,9 +1,9 @@
 {
-  "versionName": "0.0.19",
-  "versionCode": 19,
-  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.19/Infinite-RVC-v0.0.19.apk",
-  "sha256": "4c11c59ba96f64ec7ce2eeac53be4f2040ab13268284f81003015f3a275c4c44",
-  "size": 9581753,
+  "versionName": "0.0.13",
+  "versionCode": 13,
+  "apkUrl": "https://github.com/LoverCat114514/Infinite-RVC/releases/download/v0.0.13/Infinite-RVC-v0.0.13.apk",
+  "sha256": "be7dcf0b02f1c9cc86758bceec5465347eb136865dd42360e6be0ba4aa5778f4",
+  "size": 9561273,
   "mandatory": false,
-  "notes": "旧版 ONNX 自动识别与一键覆盖重导。v0.0.18 之前导出的加速图内仍带随机节点，会出电音，本版能识别出来并在模型卡提示「重新导出」，点一下直接覆盖、不用先删；若还没重导，转换会自动退回 PyTorch 而不是给出坏音频。"
+  "notes": "修复进度卡 5% 与后端静默死亡。"
 }
