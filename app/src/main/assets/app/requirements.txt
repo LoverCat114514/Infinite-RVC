@@ -13,6 +13,14 @@ soundfile>=0.12.1
 # 若只装 torch 版则无需此依赖；模型文件用 PC 端 export_onnx.py 导出
 onnxruntime>=1.17.0
 
+# onnx：只给「App 内一键导出 Synthesizer ONNX」用。
+# torch 2.3.1 的 legacy 导出器在 torch/onnx/utils.py 里无条件调
+# onnx_proto_utils._add_onnxscript_fn，那里第一行就是 `import onnx`，
+# 缺包时抛 OnnxExporterError 而不是 ImportError。
+# export_onnx.py 的 ensure_onnx() 还会在老环境里按需补装，所以这里
+# 只是让新装环境少一次下载。1.16.2 有 cp310 manylinux aarch64 wheel（15.8MB）。
+onnx==1.16.2
+
 # RVC特定依赖
 # 显式安装PyYAML：omegaconf 2.0.x 的依赖声明格式无效（PyYAML (>=5.1.*)），
 # 会被 pip 忽略，若不显式安装会导致 omegaconf import 报 No module named 'yaml'

@@ -382,12 +382,19 @@ class SineGen(torch.nn.Module):
             uv = uv.float()
         return uv
 
-    def forward(self, f0: torch.Tensor, upp: int):
+    def forward(self, f0: torch.Tensor, upp: int, rand_ini=None, noise=None):
         """sine_tensor, uv = forward(f0)
         input F0: tensor(batchsize=1, length, dim=1)
                   f0 for unvoiced steps should be 0
         output sine_tensor: tensor(batchsize=1, length, dim)
         output uv: tensor(batchsize=1, length, 1)
+
+        rand_ini / noise 是可选的显式随机源，只给 ONNX 导出用：
+        这两个量原本在函数里现掷（torch.rand / torch.randn_like），导出成
+        ONNX 后会变成 RandomUniformLike / RandomNormalLike 节点，由 ORT 的
+        随机数发生器产生 —— 与 PyTorch 不是同一串数。结果是同一份输入在两边
+        得到两个独立样本：既没法逐元素校验，谐波相位起点也不稳定，听起来就是
+        忽隐忽现的电音。传进来时图变确定，不传时行为与原来完全一致。
         """
         with torch.no_grad():
             f0 = f0[:, None].transpose(1, 2)
@@ -399,9 +406,13 @@ class SineGen(torch.nn.Module):
                     idx + 2
                 )  # idx + 2: the (idx+1)-th overtone, (idx+2)-th harmonic
             rad_values = (f0_buf / self.sampling_rate) % 1  ###%1意味着n_har的乘积无法后处理优化
-            rand_ini = torch.rand(
-                f0_buf.shape[0], f0_buf.shape[2], device=f0_buf.device
-            )
+            if rand_ini is None:
+                rand_ini = torch.rand(
+                    f0_buf.shape[0], f0_buf.shape[2], device=f0_buf.device
+                )
+            else:
+                rand_ini = rand_ini.to(device=f0_buf.device, dtype=f0_buf.dtype)
+            rand_ini = rand_ini.clone()
             rand_ini[:, 0] = 0
             rad_values[:, 0, :] = rad_values[:, 0, :] + rand_ini
             tmp_over_one = torch.cumsum(rad_values, 1)  # % 1  #####%1意味着后面的cumsum无法再优化
@@ -430,7 +441,11 @@ class SineGen(torch.nn.Module):
                 uv.transpose(2, 1), scale_factor=float(upp), mode="nearest"
             ).transpose(2, 1)
             noise_amp = uv * self.noise_std + (1 - uv) * self.sine_amp / 3
-            noise = noise_amp * torch.randn_like(sine_waves)
+            if noise is None:
+                noise = torch.randn_like(sine_waves)
+            else:
+                noise = noise.to(device=sine_waves.device, dtype=sine_waves.dtype)
+            noise = noise_amp * noise
             sine_waves = sine_waves * uv + noise
         return sine_waves, uv, noise
 
@@ -477,10 +492,10 @@ class SourceModuleHnNSF(torch.nn.Module):
         self.l_tanh = torch.nn.Tanh()
         # self.ddtype:int = -1
 
-    def forward(self, x: torch.Tensor, upp: int = 1):
+    def forward(self, x: torch.Tensor, upp: int = 1, rand_ini=None, noise=None):
         # if self.ddtype ==-1:
         #     self.ddtype = self.l_linear.weight.dtype
-        sine_wavs, uv, _ = self.l_sin_gen(x, upp)
+        sine_wavs, uv, _ = self.l_sin_gen(x, upp, rand_ini=rand_ini, noise=noise)
         # print(x.dtype,sine_wavs.dtype,self.l_linear.weight.dtype)
         # if self.is_half:
         #     sine_wavs = sine_wavs.half()
@@ -566,8 +581,12 @@ class GeneratorNSF(torch.nn.Module):
 
         self.lrelu_slope = modules.LRELU_SLOPE
 
-    def forward(self, x, f0, g: Optional[torch.Tensor] = None):
-        har_source, noi_source, uv = self.m_source(f0, self.upp)
+    def forward(
+        self, x, f0, g: Optional[torch.Tensor] = None, rand_ini=None, noise=None
+    ):
+        har_source, noi_source, uv = self.m_source(
+            f0, self.upp, rand_ini=rand_ini, noise=noise
+        )
         har_source = har_source.transpose(1, 2)
         x = self.conv_pre(x)
         if g is not None:
@@ -782,10 +801,17 @@ class SynthesizerTrnMs256NSFsid(nn.Module):
         nsff0: torch.Tensor,
         sid: torch.Tensor,
         rate: Optional[torch.Tensor] = None,
+        noise: Optional[torch.Tensor] = None,
+        rand_ini: Optional[torch.Tensor] = None,
+        noise_source: Optional[torch.Tensor] = None,
     ):
         g = self.emb_g(sid).unsqueeze(-1)
         m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths)
-        z_p = (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * 0.66666) * x_mask
+        if noise is None:
+            noise = torch.randn_like(m_p)
+        else:
+            noise = noise.to(device=m_p.device, dtype=m_p.dtype)
+        z_p = (m_p + torch.exp(logs_p) * noise * 0.66666) * x_mask
         if rate is not None:
             assert isinstance(rate, torch.Tensor)
             head = int(z_p.shape[2] * (1 - rate.item()))
@@ -793,7 +819,7 @@ class SynthesizerTrnMs256NSFsid(nn.Module):
             x_mask = x_mask[:, :, head:]
             nsff0 = nsff0[:, head:]
         z = self.flow(z_p, x_mask, g=g, reverse=True)
-        o = self.dec(z * x_mask, nsff0, g=g)
+        o = self.dec(z * x_mask, nsff0, g=g, rand_ini=rand_ini, noise=noise_source)
         return o, x_mask, (z, z_p, m_p, logs_p)
 
 
@@ -940,17 +966,24 @@ class SynthesizerTrnMs768NSFsid(nn.Module):
         nsff0: torch.Tensor,
         sid: torch.Tensor,
         rate: Optional[torch.Tensor] = None,
+        noise: Optional[torch.Tensor] = None,
+        rand_ini: Optional[torch.Tensor] = None,
+        noise_source: Optional[torch.Tensor] = None,
     ):
         g = self.emb_g(sid).unsqueeze(-1)
         m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths)
-        z_p = (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * 0.66666) * x_mask
+        if noise is None:
+            noise = torch.randn_like(m_p)
+        else:
+            noise = noise.to(device=m_p.device, dtype=m_p.dtype)
+        z_p = (m_p + torch.exp(logs_p) * noise * 0.66666) * x_mask
         if rate is not None:
             head = int(z_p.shape[2] * (1.0 - rate.item()))
             z_p = z_p[:, :, head:]
             x_mask = x_mask[:, :, head:]
             nsff0 = nsff0[:, head:]
         z = self.flow(z_p, x_mask, g=g, reverse=True)
-        o = self.dec(z * x_mask, nsff0, g=g)
+        o = self.dec(z * x_mask, nsff0, g=g, rand_ini=rand_ini, noise=noise_source)
         return o, x_mask, (z, z_p, m_p, logs_p)
 
 
@@ -1086,10 +1119,15 @@ class SynthesizerTrnMs256NSFsid_nono(nn.Module):
         phone_lengths: torch.Tensor,
         sid: torch.Tensor,
         rate: Optional[torch.Tensor] = None,
+        noise: Optional[torch.Tensor] = None,
     ):
         g = self.emb_g(sid).unsqueeze(-1)
         m_p, logs_p, x_mask = self.enc_p(phone, None, phone_lengths)
-        z_p = (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * 0.66666) * x_mask
+        if noise is None:
+            noise = torch.randn_like(m_p)
+        else:
+            noise = noise.to(device=m_p.device, dtype=m_p.dtype)
+        z_p = (m_p + torch.exp(logs_p) * noise * 0.66666) * x_mask
         if rate is not None:
             head = int(z_p.shape[2] * (1.0 - rate.item()))
             z_p = z_p[:, :, head:]
@@ -1231,10 +1269,15 @@ class SynthesizerTrnMs768NSFsid_nono(nn.Module):
         phone_lengths: torch.Tensor,
         sid: torch.Tensor,
         rate: Optional[torch.Tensor] = None,
+        noise: Optional[torch.Tensor] = None,
     ):
         g = self.emb_g(sid).unsqueeze(-1)
         m_p, logs_p, x_mask = self.enc_p(phone, None, phone_lengths)
-        z_p = (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * 0.66666) * x_mask
+        if noise is None:
+            noise = torch.randn_like(m_p)
+        else:
+            noise = noise.to(device=m_p.device, dtype=m_p.dtype)
+        z_p = (m_p + torch.exp(logs_p) * noise * 0.66666) * x_mask
         if rate is not None:
             head = int(z_p.shape[2] * (1.0 - rate.item()))
             z_p = z_p[:, :, head:]

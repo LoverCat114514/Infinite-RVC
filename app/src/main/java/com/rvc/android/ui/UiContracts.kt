@@ -65,6 +65,23 @@ data class OptionalPkgUi(
     val progressUnknown: Boolean = false,
 )
 
+/**
+ * 当前模型的 Synthesizer ONNX 状态。
+ *
+ * 后端 load_model 只要发现同名 .onnx 存在就自动走 ORT，不需要任何开关，
+ * 所以这里只有「导出 / 删除」两个动作，没有「启用 / 停用」。
+ */
+data class SynthOnnxUi(
+    /** none / exporting / ready / failed */
+    val state: String = "none",
+    val label: String = "",
+    val buttonText: String = "",
+    val buttonEnabled: Boolean = true,
+    val progress: Int = 0,
+    val sizeBytes: Long = 0L,
+    val error: String? = null,
+)
+
 data class StorageUi(
     val uploadsBytes: Long = 0L,
     val outputsBytes: Long = 0L,
@@ -79,6 +96,15 @@ interface CoverCallbacks {
     fun onDeleteModel(modelName: String)
     fun onInstallOnnx()
     fun onFixDependency()
+
+    /**
+     * 把当前模型的 Synthesizer 就地导出成同名 .onnx（v2 40k 约 105MB）。
+     * 导出与转换互斥：后端会拒绝同时进行。
+     */
+    fun onExportSynthOnnx() = Unit
+
+    /** 删除当前模型的 .onnx，下次转换退回 PyTorch。 */
+    fun onDeleteSynthOnnx() = Unit
     fun onSelectAudio()
     fun onToggleAudioPlay()
 

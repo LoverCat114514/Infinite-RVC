@@ -220,6 +220,48 @@ object BackendClient {
         checkedJson(req)
     }
 
+    // ---------------- Synthesizer ONNX ----------------
+    //
+    // 后端 load_model 发现同名 .onnx 就自动走 ORT，所以这里没有开关，只有
+    // 「导出 / 删除」两个动作。实测（SM8750，3800 帧）PyTorch 49.67s →
+    // ORT CPU EP 27.65s，约 1.80x；v2 40k 的 .onnx 约 105MB。
+
+    private fun onnxUrl(name: String) =
+        "$BASE/api/models/${java.net.URLEncoder.encode(name, "UTF-8")}/onnx"
+
+    /** 查询模型的 Synthesizer ONNX 状态；网络失败返回 null。 */
+    fun modelOnnxStatus(name: String): OnnxStatus? {
+        val req = Request.Builder().url(onnxUrl(name)).get().build()
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                if (!obj.optBoolean("success", false)) return null
+                OnnxStatus(
+                    state = obj.optString("state", "none"),
+                    sizeBytes = obj.optLong("size", 0L),
+                    progress = obj.optInt("progress", 0),
+                    message = obj.optString("message", ""),
+                    error = obj.optString("error", ""),
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 启动导出，返回后端任务 id。已有 ONNX / 有任务在跑时后端回 409，异常里带原因。 */
+    fun exportModelOnnx(name: String): String {
+        val req = Request.Builder().url(onnxUrl(name))
+            .post(ByteArray(0).toRequestBody(null))
+            .build()
+        return checkedJson(req).optString("task_id", "")
+    }
+
+    /** 删除 ONNX，返回实际释放字节数。 */
+    fun deleteModelOnnx(name: String): Long =
+        checkedJson(Request.Builder().url(onnxUrl(name)).delete().build()).optLong("freed", 0L)
+
     fun uploadIndex(modelName: String, file: File) {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("index", file.name, RequestBody.create("application/octet-stream".toMediaType(), file)).build()
@@ -367,6 +409,8 @@ object BackendClient {
                 speakers = info.optInt("speakers", 1),
                 f0 = info.optInt("f0", 1) == 1,
                 hasIndex = model.optBoolean("has_index", false),
+                hasOnnx = model.optBoolean("has_onnx", false),
+                onnxSize = model.optLong("onnx_size", 0L),
             )
         }
     }
@@ -420,6 +464,18 @@ object BackendClient {
         val speakers: Int,
         val f0: Boolean,
         val hasIndex: Boolean = false,
+        val hasOnnx: Boolean = false,
+        val onnxSize: Long = 0L,
+    )
+
+    /** Synthesizer ONNX 状态。 */
+    data class OnnxStatus(
+        /** none / exporting / ready / failed */
+        val state: String,
+        val sizeBytes: Long = 0L,
+        val progress: Int = 0,
+        val message: String = "",
+        val error: String = "",
     )
 
     /** 服务状态。 */

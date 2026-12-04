@@ -98,12 +98,35 @@ def run_with_thread_fallback(fn, what="推理"):
 
 bh, ah = signal.butter(N=5, Wn=48, btype="high", fs=16000)
 
-input_audio_path2wav = {}
+
+def vmrss_mb():
+    """当前进程常驻内存（MB）。读不到返回 -1。
+
+    只看 RSS，不看 Python 对象数：torch 的缓存分配器会把释放的内存留在
+    进程里不还给系统，gc 之后对象数降了但 RSS 未必降。
+    """
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        pass
+    return -1.0
+
+# harvest 的音频暂存槽。只在 cache_harvest_f0() 这一次调用期间有内容，
+# 调用结束立刻清掉（见 get_f0 的 finally）。
+#
+# 原来这里是一个永不清理的全局字典：每转换一条新音频就往里塞一份
+# x.astype(np.double) —— float64 是 8 字节/采样，300 秒 16kHz 音频
+# 就是 38MB，而且再也释放不掉。连续转换十条不同音频会累积近 400MB，
+# 这正是「转换几次之后后端就被系统杀掉」的诱因之一。
+_harvest_audio = {}
 
 
-@lru_cache
-def cache_harvest_f0(input_audio_path, fs, f0max, f0min, frame_period):
-    audio = input_audio_path2wav[input_audio_path]
+@lru_cache(maxsize=4)
+def cache_harvest_f0(ident, fs, f0max, f0min, frame_period):
+    audio = _harvest_audio[ident]
     f0, t = pyworld.harvest(
         audio,
         fs=fs,
@@ -113,6 +136,16 @@ def cache_harvest_f0(input_audio_path, fs, f0max, f0min, frame_period):
     )
     f0 = pyworld.stonemask(audio, f0, t, fs)
     return f0
+
+
+def clear_f0_cache():
+    """清空 harvest 的音频暂存槽与 F0 结果缓存。
+
+    F0 结果本身很小（300 秒音频约 240KB），所以缓存保留、限定 4 条；
+    音频副本很大，所以用完即丢。需要彻底回收时调这个。
+    """
+    _harvest_audio.clear()
+    cache_harvest_f0.cache_clear()
 
 
 def change_rms(data1, sr1, data2, sr2, rate):  # 1是输入音频，2是输出音频,rate是2的占比
@@ -166,7 +199,38 @@ class Pipeline(object):
         filter_radius,
         inp_f0=None,
     ):
-        global input_audio_path2wav
+        """音高提取入口。外面这层只负责打点，逻辑全在 _get_f0_impl。
+
+        rmvpe 自己会在内部再拆 mel / 网络 / 解码三段（见 infer/lib/rmvpe.py），
+        这里记的是四种方法统一的口径：总耗时 + RSS 变化，用来横向对比
+        harvest / pm / crepe / rmvpe 的代价。
+        """
+        t0 = ttime()
+        rss0 = vmrss_mb()
+        try:
+            return self._get_f0_impl(
+                input_audio_path, x, p_len, f0_up_key, f0_method, filter_radius, inp_f0
+            )
+        finally:
+            logger.info(
+                "[F0] %s 音频 %.1fs 耗时 %.2fs | RSS %.0f→%.0f MB",
+                f0_method,
+                x.shape[0] / float(self.sr),
+                ttime() - t0,
+                rss0,
+                vmrss_mb(),
+            )
+
+    def _get_f0_impl(
+        self,
+        input_audio_path,
+        x,
+        p_len,
+        f0_up_key,
+        f0_method,
+        filter_radius,
+        inp_f0=None,
+    ):
         time_step = self.window / self.sr * 1000
         f0_min = 50
         f0_max = 1100
@@ -194,8 +258,20 @@ class Pipeline(object):
                     f0, [[pad_size, p_len - len(f0) - pad_size]], mode="constant"
                 )
         elif f0_method == "harvest":
-            input_audio_path2wav[input_audio_path] = x.astype(np.double)
-            f0 = cache_harvest_f0(input_audio_path, self.sr, f0_max, f0_min, 10)
+            # 缓存键带上文件大小与修改时间：同名文件被重新导入（内容变了）
+            # 时不会命中旧 F0。原来只拿路径当键，会直接返回过期结果。
+            try:
+                st = os.stat(input_audio_path)
+                ident = (input_audio_path, st.st_size, int(st.st_mtime))
+            except OSError:
+                ident = (input_audio_path, 0, 0)
+            _harvest_audio[ident] = x.astype(np.double)
+            try:
+                f0 = cache_harvest_f0(ident, self.sr, f0_max, f0_min, 10)
+            finally:
+                # 音频副本用完即丢。命中缓存时这里本来就是空操作，
+                # 未命中时也不会让 38MB 的 float64 副本留在全局字典里。
+                _harvest_audio.pop(ident, None)
             if filter_radius > 2:
                 f0 = signal.medfilt(f0, 3)
         elif f0_method == "crepe":

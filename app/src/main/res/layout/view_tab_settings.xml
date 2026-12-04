@@ -374,8 +374,9 @@
                 <!--
                   存储明细：把 rvc-env/ 下每个子目录都量出来。
                   上面两行数字只覆盖了上传/成品，而真正的大头
-                  （rootfs 解包、Python 后端、下载中转、旧版本残留）
-                  全看不见 —— 用户算不清自己几个 G 花在哪了。
+                  （rootfs 解包、Python 后端、每个模型导出的 ONNX 加速图、
+                  下载中转、旧版本残留）全看不见 —— 用户算不清自己几个 G 花在哪了。
+                  明细里每个模型导出的 .onnx（约 105MB/个）都是可单独删除的条目。
                 -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/rvc_btn_storage_detail"
@@ -383,7 +384,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="38dp"
                     android:layout_marginTop="6dp"
-                    android:text="查看存储明细"
+                    android:text="查看存储明细 / 删除导出"
                     android:textSize="12sp" />
 
             </LinearLayout>

@@ -149,6 +149,8 @@ class RvcBridgeActivity : RvcMainActivity() {
         override fun onUploadIndex(modelName: String) = pickIndex()
         override fun onDeleteModel(modelName: String) = confirmDeleteModel(modelName)
         override fun onInstallOnnx() = startInstallOnnx()
+        override fun onExportSynthOnnx() = startExportSynthOnnx()
+        override fun onDeleteSynthOnnx() = confirmDeleteSynthOnnx()
         override fun onFixDependency() = handleFixDependency()
         override fun onSelectAudio() = pickAudio()
         override fun onToggleAudioPlay() = toggleAudioPreview()
@@ -472,6 +474,7 @@ class RvcBridgeActivity : RvcMainActivity() {
                     currentModelMeta = null
                     coverController.renderSelectedModel(null)
                     coverController.renderOnnxState(false, "", getString(R.string.onnx_install))
+                    refreshSynthOnnxState(null)
                     refreshOptionalPackages()
                     return@post
                 }
@@ -491,6 +494,7 @@ class RvcBridgeActivity : RvcMainActivity() {
             )
         )
         loadModelInfo(name)
+        refreshSynthOnnxState(name)
     }
 
     private fun loadModelInfo(name: String) {
@@ -628,6 +632,191 @@ class RvcBridgeActivity : RvcMainActivity() {
             getString(R.string.onnx_state_missing)
         }
         coverController.renderOnnxState(false, label, getString(R.string.onnx_install))
+    }
+
+    // ---------------- Synthesizer ONNX ----------------
+    //
+    // 后端 load_model 发现同名 .onnx 就自动走 ORT，这里只负责导出与删除。
+    // 实测（SM8750，3800 帧）PyTorch 49.67s → ORT CPU EP 27.65s，约 1.80x；
+    // v2 40k 的 .onnx 约 105MB。导出要同时驻留权重 + net_g + protobuf，
+    // 所以后端会拒绝「有任务在跑时导出」，这里也在客户端先拦一道。
+
+    private var synthOnnxPoll: Runnable? = null
+    private var synthOnnxGeneration = 0
+
+    private fun refreshSynthOnnxState(name: String?) {
+        val generation = ++synthOnnxGeneration
+        synthOnnxPoll?.let { ui.removeCallbacks(it) }
+        synthOnnxPoll = null
+        if (name == null) {
+            coverController.renderSynthOnnx(SynthOnnxUi(state = "none"))
+            return
+        }
+        // 先占位，避免网络返回前那一瞬间行内文案是空的、按钮却可点
+        coverController.renderSynthOnnx(
+            SynthOnnxUi(
+                state = "loading",
+                label = "正在查询 ONNX 状态…",
+                buttonText = "导出加速",
+                buttonEnabled = false,
+            )
+        )
+        Thread {
+            val st = try {
+                BackendClient.modelOnnxStatus(name)
+            } catch (_: Exception) {
+                null
+            }
+            ui.post {
+                if (generation != synthOnnxGeneration || isDestroyed) return@post
+                if (st == null) {
+                    coverController.renderSynthOnnx(
+                        SynthOnnxUi(
+                            state = "none",
+                            label = "暂时查不到 ONNX 状态（后端可能正在启动）",
+                            buttonText = "导出加速",
+                        )
+                    )
+                    return@post
+                }
+                renderSynthOnnxStatus(st)
+                if (st.state == "exporting") scheduleSynthOnnxPoll(name, generation)
+            }
+        }.start()
+    }
+
+    private fun renderSynthOnnxStatus(st: BackendClient.OnnxStatus) {
+        when (st.state) {
+            "ready" -> coverController.renderSynthOnnx(
+                SynthOnnxUi(
+                    state = "ready",
+                    label = "已导出 ${humanSize(st.sizeBytes)}，转换走 ONNX（约快 1.8 倍）",
+                    buttonText = "删除",
+                    sizeBytes = st.sizeBytes,
+                )
+            )
+            // 旧版（v0.0.17 及更早）导出的图内带随机节点，会出电音且每次结果
+            // 都不同。按钮给「重新导出」，后端已允许直接覆盖，不用先删。
+            "legacy" -> coverController.renderSynthOnnx(
+                SynthOnnxUi(
+                    state = "none",
+                    label = "当前 ONNX 是旧版导出的，会出电音，点「重新导出」覆盖它",
+                    buttonText = "重新导出",
+                    sizeBytes = st.sizeBytes,
+                )
+            )
+            "exporting" -> coverController.renderSynthOnnx(
+                SynthOnnxUi(
+                    state = "exporting",
+                    label = st.message.ifEmpty { "正在导出…" },
+                    buttonText = "导出中",
+                    buttonEnabled = false,
+                    progress = st.progress,
+                )
+            )
+            "failed" -> coverController.renderSynthOnnx(
+                SynthOnnxUi(
+                    state = "failed",
+                    label = "上次导出失败",
+                    buttonText = "重试",
+                    error = st.error.ifEmpty { null },
+                )
+            )
+            else -> coverController.renderSynthOnnx(
+                SynthOnnxUi(
+                    state = "none",
+                    label = "未导出（导出后转换约快 1.8 倍，占约 105MB）",
+                    buttonText = "导出加速",
+                )
+            )
+        }
+    }
+
+    private fun scheduleSynthOnnxPoll(name: String, generation: Int) {
+        val r = object : Runnable {
+            override fun run() {
+                if (generation != synthOnnxGeneration || isDestroyed) return
+                Thread {
+                    val st = try {
+                        BackendClient.modelOnnxStatus(name)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    ui.post {
+                        if (generation != synthOnnxGeneration || isDestroyed) return@post
+                        if (st == null) {
+                            // 轮询期间后端可能正好在重启，不判失败，下一轮再问
+                            ui.postDelayed(this, 3000)
+                            return@post
+                        }
+                        renderSynthOnnxStatus(st)
+                        if (st.state == "exporting") {
+                            ui.postDelayed(this, 1500)
+                        } else {
+                            synthOnnxPoll = null
+                            if (st.state == "ready") toast("ONNX 导出完成，下次转换自动生效")
+                        }
+                    }
+                }.start()
+            }
+        }
+        synthOnnxPoll = r
+        ui.postDelayed(r, 1500)
+    }
+
+    private fun startExportSynthOnnx() {
+        val name = currentModelName ?: run {
+            toast("请先选择一个模型")
+            return
+        }
+        if (progressState.running) {
+            toast("正在转换，导出与转换不能同时进行")
+            return
+        }
+        coverController.renderSynthOnnx(
+            SynthOnnxUi(
+                state = "exporting",
+                label = "正在启动导出…",
+                buttonText = "导出中",
+                buttonEnabled = false,
+            )
+        )
+        Thread {
+            val err = try {
+                BackendClient.exportModelOnnx(name); null
+            } catch (e: Exception) {
+                e.message
+            }
+            ui.post {
+                if (err != null) toast("导出失败：$err")
+                refreshSynthOnnxState(name)
+            }
+        }.start()
+    }
+
+    private fun confirmDeleteSynthOnnx() {
+        val name = currentModelName ?: return
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("删除 ONNX")
+            .setMessage(
+                "删除「$name」的 Synthesizer ONNX？\n\n" +
+                    "转换会退回 PyTorch，速度回到原来的水平。.pth 模型本身不受影响。"
+            )
+            .setNegativeButton(R.string.action_cancel, null)
+            .setPositiveButton(R.string.action_delete) { _, _ ->
+                Thread {
+                    val err = try {
+                        BackendClient.deleteModelOnnx(name); null
+                    } catch (e: Exception) {
+                        e.message
+                    }
+                    ui.post {
+                        if (err == null) toast("已删除 ONNX") else toast("删除失败：$err")
+                        refreshSynthOnnxState(name)
+                    }
+                }.start()
+            }
+            .show()
     }
 
     private fun startInstallOnnx() {
@@ -1574,10 +1763,50 @@ class RvcBridgeActivity : RvcMainActivity() {
             .setMessage(body)
             .setPositiveButton(positive) { _, _ ->
                 if (entry.mode == com.rvc.android.env.StorageAudit.Mode.USER_DATA) return@setPositiveButton
+                // ONNX 走后台接口删：后端会顺手把已加载的 session 卸掉。
+                // 直接删文件的话，文件没了但内存里还留着那份 105MB 的图，
+                // 下次转换照样用它 —— 占了内存又看不出所以然。
+                val onnxName = com.rvc.android.env.StorageAudit.onnxModelName(entry)
                 storageExecutor.execute {
-                    val freed = com.rvc.android.env.StorageAudit.delete(entry)
+                    var freed = 0L
+                    var viaBackend = false
+                    var toastMsg: String? = null
+                    if (onnxName != null) {
+                        runCatching { BackendClient.deleteModelOnnx(onnxName) }
+                            .onSuccess {
+                                freed = it
+                                viaBackend = true
+                            }
+                            .onFailure { exc ->
+                                val msg = exc.message.orEmpty()
+                                if ("正在导出" in msg || "exporting" in msg) {
+                                    // 导出进行中，不能删：临时文件还在写，删了目标会被重新覆盖
+                                    toastMsg = "该模型正在导出 ONNX，请稍后再试"
+                                } else {
+                                    RvcLog.w("storage: 后端删除 ONNX 失败，改为直接删文件：${exc.message}")
+                                    freed = com.rvc.android.env.StorageAudit.delete(entry)
+                                    viaBackend = true
+                                }
+                            }
+                    }
+                    // 目录条目（env / app / cache …）与 ONNX 之外的普通文件都走这里。
+                    // 不能加 isFile 判断：目录会被整个跳过，用户点了「清理」什么也没发生。
+                    // toastMsg != null 表示后端拒绝（正在导出），这时绝不能退回直接删文件：
+                    // 临时文件还在写，删掉目标后导出完成时会把 .onnx 重新落位。
+                    if (!viaBackend && toastMsg == null) {
+                        freed = com.rvc.android.env.StorageAudit.delete(entry)
+                    }
                     runOnUiThread {
-                        toast("已释放 ${StorageSheetController.formatBytes(freed)}")
+                        if (toastMsg != null) {
+                            toast(toastMsg)
+                        } else {
+                            toast("已释放 ${StorageSheetController.formatBytes(freed)}")
+                        }
+                        if (onnxName != null && toastMsg == null) {
+                            // 模型卡上的「已导出 / 导出加速」状态要跟着变
+                            refreshSynthOnnxState(currentModelName)
+                            refreshModels(currentModelName)
+                        }
                         storageSheet?.let { scanStorage() }
                         refreshStorage()
                     }
@@ -1604,9 +1833,36 @@ class RvcBridgeActivity : RvcMainActivity() {
                     )
                     .setPositiveButton(R.string.action_clear) { _, _ ->
                         storageExecutor.execute {
-                            val freed = com.rvc.android.env.StorageAudit.deleteAllCache(entries)
+                            var freed = 0L
+                            var onnxTouched = false
+                            // ONNX 条目要先走后端接口：文件删了但后端内存里还挂着那份
+                            // 105MB 的图，下次转换照样用它。其余条目直接删文件即可。
+                            entries.filter { it.mode == com.rvc.android.env.StorageAudit.Mode.CACHE }
+                                .forEach { entry ->
+                                    val onnxName =
+                                        com.rvc.android.env.StorageAudit.onnxModelName(entry)
+                                    if (onnxName != null) {
+                                        val ok = runCatching {
+                                            BackendClient.deleteModelOnnx(onnxName)
+                                        }.onFailure {
+                                            RvcLog.w("storage: 批量清理时后端删 ONNX 失败：${it.message}")
+                                        }.isSuccess
+                                        if (ok) {
+                                            freed += entry.bytes
+                                            onnxTouched = true
+                                        }
+                                        // 后端拒绝（正在导出）就整条跳过，绝不退回直接删文件
+                                    } else {
+                                        freed += com.rvc.android.env.StorageAudit.delete(entry)
+                                    }
+                                }
+                            val touched = onnxTouched
                             runOnUiThread {
                                 toast("已释放 ${StorageSheetController.formatBytes(freed)}")
+                                if (touched) {
+                                    refreshSynthOnnxState(currentModelName)
+                                    refreshModels(currentModelName)
+                                }
                                 scanStorage()
                                 refreshStorage()
                             }

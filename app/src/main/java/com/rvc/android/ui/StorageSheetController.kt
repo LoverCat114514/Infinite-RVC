@@ -17,12 +17,14 @@ import java.util.Locale
 /**
  * 存储明细 BottomSheet。
  *
- * 设置页原来只显示三个数字（上传缓存 / 成品输出 / TTS 权重），而这个 App
- * 真正的占用大头都在别处：rootfs 解包后 1.2GB、Python 后端代码、
- * GPT-SoVITS 两个版本各 1.5GB、QNN 运行时 93MB、各种下载中转。
+ * 设置页原来只显示两个数字（上传缓存 / 成品输出），而这个 App 真正的占用大头
+ * 都在别处：rootfs 解包后 1.2GB、Python 后端代码、每个模型导出的 ONNX 加速图
+ * （约 105MB/个）、各种下载中转。
  * 用户看到「总共 3GB」但存储里少了几 GB，就是因为这些全没显示。
  *
  * 这里把 `rvc-env/` 下每个子目录都量出来，按占用排序，标明能不能删。
+ * `models/` 里的 `.onnx` 会单独成条 —— 它是 App 自己导出的可重建产物，
+ * 混在「声音模型」里既看不见也删不掉。
  */
 class StorageSheetController(
     private val context: Context,

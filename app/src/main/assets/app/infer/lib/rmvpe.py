@@ -498,6 +498,11 @@ class RMVPE:
         self.resample_kernel = {}
         self.resample_kernel = {}
         self.is_half = is_half
+        # 阶段计时累加器（秒）。跨分块累计，infer_from_audio 结束时统一打一条日志。
+        self._t_mel = 0.0
+        self._t_net = 0.0
+        self._t_decode = 0.0
+        self._t_chunks = 0
         if device is None:
             device = "cuda:0" if torch.cuda.is_available() else "cpu"
         self.device = device
@@ -614,9 +619,45 @@ class RMVPE:
     # 相邻块重叠 0.5 秒，避免切点处的音高跳变；重叠区的结果直接丢弃。
     OVERLAP_SAMPLES = 8000
 
+    @staticmethod
+    def _vmrss_mb():
+        """当前进程常驻内存（MB）。读不到返回 -1。"""
+        try:
+            with open("/proc/self/status", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        return int(line.split()[1]) / 1024.0
+        except OSError:
+            pass
+        return -1.0
+
     def infer_from_audio(self, audio, thred=0.03):
         audio = np.asarray(audio, dtype=np.float32)
         total = audio.shape[0]
+        self._t_mel = self._t_net = self._t_decode = 0.0
+        self._t_chunks = 0
+        rss0 = self._vmrss_mb()
+        try:
+            f0 = self._infer_all(audio, total, thred)
+        finally:
+            # 用 finally：即使中途抛异常也要留下「崩在哪一段」的证据。
+            print(
+                "[RMVPE] 音频 %.1fs → %d 块 | mel %.2fs 网络 %.2fs 解码 %.2fs "
+                "| RSS %.0f→%.0f MB"
+                % (
+                    total / 16000.0,
+                    self._t_chunks,
+                    self._t_mel,
+                    self._t_net,
+                    self._t_decode,
+                    rss0,
+                    self._vmrss_mb(),
+                ),
+                flush=True,
+            )
+        return f0
+
+    def _infer_all(self, audio, total, thred):
         if total <= self.CHUNK_SAMPLES:
             return self._infer_chunk(audio, thred=thred)
 
@@ -674,7 +715,10 @@ class RMVPE:
         f0 = self.decode(hidden, thred=thred)
         # torch.cuda.synchronize()
         t3 = ttime()
-        # print("hmvpe:%s\t%s\t%s\t%s"%(t1-t0,t2-t1,t3-t2,t3-t0))
+        self._t_mel += t1 - t0
+        self._t_net += t2 - t1
+        self._t_decode += t3 - t2
+        self._t_chunks += 1
         # 及时释放中间张量：分块的意义就是让峰值不累积
         del mel, hidden
         return f0

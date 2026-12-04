@@ -41,6 +41,7 @@ import threading
 import traceback
 import faulthandler
 import atexit
+import gc
 from pathlib import Path
 from datetime import datetime
 
@@ -566,12 +567,21 @@ def delete_model(model_name):
         if running:
             return jsonify({'success': False, 'error': '该模型正在转换，请等待任务完成'}), 409
         indexes = sorted(Path(app.config['MODELS_FOLDER']).glob(model_name + '*.index'))
+        onnx_path = os.path.splitext(path)[0] + '.onnx'
         os.remove(path)
         deleted = [os.path.basename(path)]
         for idx in indexes:
             try:
                 os.remove(str(idx))
                 deleted.append(idx.name)
+            except OSError:
+                pass
+        # 同名 .onnx 是从这份 .pth 导出的，.pth 没了它就是孤儿：留着既占
+        # 105MB 左右的空间，又会在 load_model 里被当成可用图去加载。
+        if os.path.isfile(onnx_path):
+            try:
+                os.remove(onnx_path)
+                deleted.append(os.path.basename(onnx_path))
             except OSError:
                 pass
         # 清除当前模型缓存，防止下一次转换加载已不存在的文件。
@@ -683,6 +693,8 @@ def get_model_info(model_name):
 
         model_info = inference.get_model_info(model_path)
         index_files = list(Path(app.config['MODELS_FOLDER']).glob(model_name + '*.index'))
+        onnx_path = os.path.splitext(model_path)[0] + '.onnx'
+        has_onnx = os.path.isfile(onnx_path)
 
         return jsonify({
             'success': True,
@@ -691,6 +703,8 @@ def get_model_info(model_name):
                 'info': model_info,
                 'has_index': bool(index_files),
                 'index_file': index_files[0].name if index_files else None,
+                'has_onnx': has_onnx,
+                'onnx_size': os.path.getsize(onnx_path) if has_onnx else 0,
             }
         })
 
@@ -700,6 +714,259 @@ def get_model_info(model_name):
             'success': False,
             'error': str(e)
         }), 500
+
+
+# ---------------------------------------------------------------------------
+# Synthesizer ONNX 导出
+#
+# 实测（OnePlus 13T / SM8750，64s 音频）：HuBERT 12.93s、RMVPE 79.17s、
+# Synthesizer 260.80s —— Synthesizer 占总时长 74%。同一份随机权重在
+# 8 线程下对比，3800 帧（设备单段实际帧数）PyTorch 49.67s → ORT CPU EP
+# 27.65s，约 1.80x，推算设备上 infer 260.80s → 约 145s。
+#
+# 设备的 ORT 1.23.2 只有 AzureExecutionProvider + CPUExecutionProvider，
+# 没有 XNNPACK（libonnxruntime.so 里 Xnnpack 字样只在 provider 名表里），
+# 所以这里是「裸 CPU EP 仍比 PyTorch 快」，不是 XNNPACK 的功劳。
+#
+# 模型是用户自备的，没法替用户托管 ONNX，只能在 App 里就地导出。
+# ---------------------------------------------------------------------------
+ONNX_TMP_DIR = os.path.join(app.config['MODELS_FOLDER'], '.onnx-export')
+
+
+def _onnx_path_for(model_path):
+    return os.path.splitext(model_path)[0] + '.onnx'
+
+
+def _onnx_is_legacy(onnx_path):
+    """图内仍带随机节点的旧版 ONNX 返回 True（会产生电音）。
+
+    判据与实现都在 onnx_engine.onnx_is_legacy，这里只做懒加载转发：
+    server 启动时不 import onnxruntime，避免拉长冷启动。
+    """
+    try:
+        from onnx_engine import onnx_is_legacy
+    except Exception as exc:
+        logger.warning("无法加载 onnx_engine，跳过旧版 ONNX 检查: %s", exc)
+        return False
+    return onnx_is_legacy(onnx_path)
+
+
+def _running_export(model_name):
+    with TASKS_LOCK:
+        for t in TASKS.values():
+            if (t.get('kind') == 'onnx_export'
+                    and t.get('model_name') == model_name
+                    and t.get('status') in ('pending', 'running')):
+                return dict(t)
+    return None
+
+
+def _last_export(model_name):
+    with TASKS_LOCK:
+        items = [t for t in TASKS.values()
+                 if t.get('kind') == 'onnx_export' and t.get('model_name') == model_name]
+    if not items:
+        return None
+    items.sort(key=lambda t: t.get('created_at') or '', reverse=True)
+    return dict(items[0])
+
+
+@app.route('/api/models/<model_name>/onnx', methods=['GET'])
+def model_onnx_status(model_name):
+    """查询该模型的 Synthesizer ONNX 状态。"""
+    try:
+        try:
+            model_path = model_path_for_name(model_name)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        if not os.path.isfile(model_path):
+            return jsonify({'success': False, 'error': '模型不存在'}), 404
+
+        job = _running_export(model_name)
+        if job is not None:
+            return jsonify({
+                'success': True,
+                'state': 'exporting',
+                'task_id': job.get('id'),
+                'progress': job.get('progress', 0),
+                'message': job.get('message', ''),
+            })
+        onnx_path = _onnx_path_for(model_path)
+        if os.path.isfile(onnx_path):
+            size = os.path.getsize(onnx_path)
+            # 旧版图内带随机节点，会出电音且每次结果都不同，必须重新导出。
+            if _onnx_is_legacy(onnx_path):
+                return jsonify({
+                    'success': True,
+                    'state': 'legacy',
+                    'size': size,
+                    'path': onnx_path,
+                    'error': '这个 ONNX 是旧版导出的（图内带随机节点，会出电音），请重新导出',
+                })
+            return jsonify({
+                'success': True,
+                'state': 'ready',
+                'size': size,
+                'path': onnx_path,
+            })
+        last = _last_export(model_name)
+        if last is not None and last.get('status') == 'failed':
+            return jsonify({
+                'success': True,
+                'state': 'failed',
+                'error': last.get('error') or '导出失败',
+                'error_type': last.get('error_type', ''),
+            })
+        return jsonify({'success': True, 'state': 'none'})
+    except Exception as exc:
+        logger.error(f"查询 ONNX 状态失败: {exc}")
+        return jsonify({'success': False, 'error': str(exc)}), 500
+
+
+@app.route('/api/models/<model_name>/onnx', methods=['POST'])
+def model_onnx_export(model_name):
+    """把该模型的 Synthesizer 导出成同名 .onnx（异步）。"""
+    try:
+        try:
+            model_path = model_path_for_name(model_name)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        if not os.path.isfile(model_path):
+            return jsonify({'success': False, 'error': '模型不存在'}), 404
+
+        # 导出要同时驻留「权重 + net_g + ONNX protobuf」三份（v2 40k 约
+        # 300~400MB），转换期 RSS 本来就在 2.4GB 上下，两者叠加必炸。
+        with TASKS_LOCK:
+            busy = [t for t in TASKS.values() if t.get('status') in ('pending', 'running')]
+        if busy:
+            return jsonify({
+                'success': False,
+                'error': '有任务正在运行，导出与转换不能同时进行，请等它结束'
+            }), 409
+        if _running_export(model_name) is not None:
+            return jsonify({'success': False, 'error': '该模型正在导出'}), 409
+        existing = _onnx_path_for(model_path)
+        if os.path.isfile(existing):
+            # 旧版图（图内带随机节点、会出电音）直接允许覆盖重导，
+            # 否则用户得先手动删一次，多一步且容易困惑。
+            if not _onnx_is_legacy(existing):
+                return jsonify({
+                    'success': False,
+                    'error': '该模型已有 ONNX 文件；要重新导出请先删除'
+                }), 409
+            logger.info("检测到旧版 ONNX（图内带随机节点），将覆盖重新导出: %s", model_name)
+
+        task = create_task(
+            kind='onnx_export',
+            model_name=model_name,
+            model_path=model_path,
+            stage='导出 ONNX',
+            progress=0,
+            message='排队中',
+        )
+        threading.Thread(
+            target=_onnx_export_worker,
+            args=(task['id'], model_name, model_path),
+            daemon=True,
+        ).start()
+        return jsonify({'success': True, 'task_id': task['id']})
+    except Exception as exc:
+        logger.error(f"启动 ONNX 导出失败: {exc}")
+        return jsonify({'success': False, 'error': str(exc)}), 500
+
+
+@app.route('/api/models/<model_name>/onnx', methods=['DELETE'])
+def model_onnx_delete(model_name):
+    """删除该模型的 ONNX，下次转换退回 PyTorch。"""
+    try:
+        try:
+            model_path = model_path_for_name(model_name)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        onnx_path = _onnx_path_for(model_path)
+        if not os.path.isfile(onnx_path):
+            return jsonify({'success': False, 'error': '该模型没有 ONNX 文件'}), 404
+        if _running_export(model_name) is not None:
+            return jsonify({'success': False, 'error': '正在导出，请等待完成'}), 409
+        size = os.path.getsize(onnx_path)
+        os.remove(onnx_path)
+        # net_g 可能还是这个文件的 ORT session，文件没了必须让下一次
+        # load_model 重新走 PyTorch。
+        if inference.current_model_path == model_path:
+            inference.current_model_path = None
+            inference.net_g = None
+            inference.pipeline = None
+            inference.cpt = None
+        logger.info("已删除 ONNX: %s（释放 %.0f MB）", model_name, size / 1048576)
+        return jsonify({'success': True, 'freed': size})
+    except Exception as exc:
+        logger.error(f"删除 ONNX 失败: {exc}")
+        return jsonify({'success': False, 'error': str(exc)}), 500
+
+
+def _onnx_export_worker(task_id, model_name, model_path):
+    """后台导出线程。调用方已保证此刻没有转换任务在跑。"""
+    onnx_path = _onnx_path_for(model_path)
+    try:
+        update_task(task_id, status='running', progress=1, message='准备中')
+        # 先把推理器里已加载的模型卸掉，否则导出要在已有 1~2GB 常驻内存
+        # 之上再叠 300~400MB。导出期间不会有转换进来，卸掉是安全的。
+        try:
+            inference.current_model_path = None
+            inference.net_g = None
+            inference.pipeline = None
+            inference.hubert_model = None
+            inference.cpt = None
+            gc.collect()
+        except Exception:
+            pass
+
+        os.makedirs(ONNX_TMP_DIR, exist_ok=True)
+        from export_onnx import export_synthesizer
+
+        def _report(pct, msg):
+            update_task(task_id, progress=int(pct), message=msg)
+
+        result = export_synthesizer(model_path, ONNX_TMP_DIR, progress=_report, verify=True)
+
+        # 先写临时目录再 os.replace：load_model 只判断文件存不存在，
+        # 半成品 .onnx 会被当成可用图去加载，下一次转换直接报 ORT 解析错误。
+        os.replace(result['path'], onnx_path)
+        rel = result.get('max_rel_error')
+        update_task(
+            task_id,
+            status='done',
+            stage=STAGE_DONE,
+            progress=100,
+            message='导出完成 %.0f MB（与 PyTorch 最大偏差 %.2f%%）' % (
+                result['size'] / 1048576, (rel or 0.0) * 100),
+            output_file=os.path.basename(onnx_path),
+            finished_at=datetime.now().isoformat(timespec='seconds'),
+        )
+        logger.info("ONNX 导出完成: %s（%.0f MB）", model_name, result['size'] / 1048576)
+    except Exception as exc:
+        tb = traceback.format_exc()
+        logger.error("ONNX 导出失败 %s: %s\n%s", model_name, exc, tb)
+        _record_error(task_id, exc, tb)
+        update_task(
+            task_id,
+            status='failed',
+            stage=STAGE_FAILED,
+            message='导出失败',
+            error=_brief_error(exc),
+            finished_at=datetime.now().isoformat(timespec='seconds'),
+        )
+        for leftover in Path(ONNX_TMP_DIR).glob('*.onnx'):
+            try:
+                os.remove(str(leftover))
+            except OSError:
+                pass
+    finally:
+        try:
+            os.rmdir(ONNX_TMP_DIR)
+        except OSError:
+            pass
+        gc.collect()
 
 
 @app.route('/api/convert', methods=['POST'])

@@ -3,7 +3,9 @@ RVC简化版推理脚本（翻唱专用）
 只保留翻唱功能，去除训练和实时变声相关代码
 """
 
+import gc
 import os
+import math
 import sys
 import logging
 import traceback
@@ -30,7 +32,8 @@ from infer.lib.infer_pack.models import (
     SynthesizerTrnMs768NSFsid,
     SynthesizerTrnMs768NSFsid_nono,
 )
-from infer.modules.vc.pipeline import Pipeline
+from time import time as ttime
+from infer.modules.vc.pipeline import Pipeline, vmrss_mb
 from infer.modules.vc.utils import get_index_path_from_model
 from infer.lib.jit.get_hubert import get_hubert_model
 
@@ -106,6 +109,8 @@ class RVCInference:
         
         logger.info(f"加载模型: {model_path}")
         self.current_model_path = model_path
+        _t0 = ttime()
+        _rss0 = vmrss_mb()
         
         # 加载模型权重
         self.cpt = torch.load(model_path, map_location="cpu")
@@ -120,15 +125,41 @@ class RVCInference:
             onnx_path = os.path.join(
                 os.path.dirname(model_path), Path(model_path).stem + ".onnx"
             )
+            # 旧版图内带随机节点（SineGen 相位初值/激励噪声没提成输入），
+            # 转换会出「莫名其妙的电音」且每次都不一样。宁可退回 PyTorch
+            # 慢一点，也不能给出坏音频；模型卡上会提示重新导出。
             if os.path.exists(onnx_path):
+                from onnx_engine import onnx_is_legacy
+                if onnx_is_legacy(onnx_path):
+                    logger.warning(
+                        "忽略旧版 ONNX（图内带随机节点，会出电音）: %s；"
+                        "本次退回 PyTorch 推理，请重新导出加速图",
+                        onnx_path,
+                    )
+                    onnx_path = None
+            if onnx_path and os.path.exists(onnx_path):
                 self.net_g = OnnxSynthesizerWrapper(
-                    onnx_path, threads=os.cpu_count() or 4
+                    onnx_path,
+                    threads=os.cpu_count() or 4,
+                    # 显式随机源的形状必须和导出时一致，都从 checkpoint 的 config
+                    # 里取；元数据读完后 cpt 就会被释放，所以先取。
+                    # config[2] 是 inter_channels，config[12] 是 upsample_rates，
+                    # 两者乘积就是解码器每帧上采样出的采样数（v2 40k 为 400）。
+                    inter_channels=self.cpt["config"][2],
+                    upp=int(math.prod(self.cpt["config"][12])),
                 )
                 self.pipeline = Pipeline(self.tgt_sr, self._get_config())
-                logger.info(f"模型加载完成(ONNX加速)，版本: {self.version}，采样率: {self.tgt_sr}")
+                # ONNX 分支只从 cpt 读了元数据（采样率 / f0 / 版本），
+                # 整份权重一次都没用到，却会一直挂在实例上直到下次加载模型。
+                self.cpt = None
+                gc.collect()
+                logger.info(
+                    "模型加载完成(ONNX加速)，版本: %s，采样率: %s | 耗时 %.2fs RSS %.0f→%.0f MB",
+                    self.version, self.tgt_sr, ttime() - _t0, _rss0, vmrss_mb(),
+                )
                 return
             logger.info(
-                "Synthesizer 使用 PyTorch 推理（%s 无配套 .onnx，只有 HuBERT 走 ONNX）",
+                "Synthesizer 使用 PyTorch 推理（%s 没有可用的 .onnx，只有 HuBERT 走 ONNX）",
                 Path(model_path).stem,
             )
         
@@ -148,6 +179,12 @@ class RVCInference:
         del self.net_g.enc_q
         
         self.net_g.load_state_dict(self.cpt["weight"], strict=False)
+        # 权重已经灌进 net_g，checkpoint 本身再也不会被引用。留着它等于让
+        # 「原始 state_dict + 模型参数」两份权重同时驻留（RVC 模型 50~200MB），
+        # 而下面 .to(device) 和 .half()/.float() 还会再拷一份，峰值会叠三层。
+        # 放在 load_state_dict 之后释放，不影响构建与权重加载。
+        self.cpt = None
+        gc.collect()
         self.net_g.eval().to(self.device)
         
         if self.is_half:
@@ -158,7 +195,10 @@ class RVCInference:
         # 创建pipeline
         self.pipeline = Pipeline(self.tgt_sr, self._get_config())
         
-        logger.info(f"模型加载完成，版本: {self.version}，采样率: {self.tgt_sr}")
+        logger.info(
+            "模型加载完成，版本: %s，采样率: %s | 耗时 %.2fs RSS %.0f→%.0f MB",
+            self.version, self.tgt_sr, ttime() - _t0, _rss0, vmrss_mb(),
+        )
     
     def _get_config(self):
         """获取配置对象"""
@@ -179,6 +219,8 @@ class RVCInference:
         """加载HuBERT模型"""
         if self.hubert_model is not None:
             return
+        _t0 = ttime()
+        _rss0 = vmrss_mb()
         
         if self.use_onnx:
             from onnx_engine import OnnxHubertWrapper
@@ -191,7 +233,10 @@ class RVCInference:
                 self.hubert_model = OnnxHubertWrapper(
                     onnx_dir, threads=os.cpu_count() or 4
                 )
-                logger.info("HuBERT 使用 ONNX Runtime 加速（layer %d）", want)
+                logger.info(
+                    "HuBERT 使用 ONNX Runtime 加速（layer %d）| 耗时 %.2fs RSS %.0f→%.0f MB",
+                    want, ttime() - _t0, _rss0, vmrss_mb(),
+                )
                 return
             logger.warning(
                 "未找到 %s 对应的 HuBERT ONNX（hubert_layer%d.onnx），本模型回退 PyTorch 推理",
@@ -212,7 +257,10 @@ class RVCInference:
         else:
             self.hubert_model = self.hubert_model.float()
         self.hubert_model.eval()
-        logger.info("HuBERT模型加载完成")
+        logger.info(
+            "HuBERT模型加载完成(PyTorch) | 耗时 %.2fs RSS %.0f→%.0f MB",
+            ttime() - _t0, _rss0, vmrss_mb(),
+        )
     
     def convert(self, input_path, output_path, f0_up_key=0, f0_method="harvest",
                 index_path=None, index_rate=0.66, filter_radius=3, 
@@ -306,10 +354,15 @@ class RVCInference:
         """列出所有可用模型"""
         models = []
         for f in self.models_dir.glob("*.pth"):
+            onnx = f.with_suffix(".onnx")
+            has_onnx = onnx.is_file()
             models.append({
                 "name": f.stem,
                 "path": str(f),
-                "size": f.stat().st_size
+                "size": f.stat().st_size,
+                # 同名 .onnx 存在时 load_model 会自动走 ORT，不需要任何开关
+                "has_onnx": has_onnx,
+                "onnx_size": onnx.stat().st_size if has_onnx else 0,
             })
         return models
     

@@ -26,8 +26,8 @@ android {
         // app 私有目录下，targetSdk 34 会导致 execve 直接被内核拒绝，proot 无法启动。
         // Termux / UserLAnd 同样锁定 28。本应用为侧载分发，不走上架审核。
         targetSdk = 28
-        versionCode = 13
-        versionName = "0.0.13"
+        versionCode = 19
+        versionName = "0.0.19"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

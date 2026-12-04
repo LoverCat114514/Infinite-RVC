@@ -32,7 +32,7 @@ class EnvManager(private val context: Context) {
         private const val CONNECT_TIMEOUT = 30L
         private const val READ_TIMEOUT = 600L
         /** 后端代码版本标记。改了 assets/app/ 下任何东西都必须同步 +1。 */
-        const val BACKEND_REVISION = "2026-12-04-infinite-rvc-v18"
+        const val BACKEND_REVISION = "2026-12-04-infinite-rvc-v24"
 
         // ==================== 安装执行权（进程级唯一）====================
         // 之前 MainActivity 和 RvcService 各自 new EnvManager().install()，

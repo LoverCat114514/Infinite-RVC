@@ -67,6 +67,16 @@ class CoverTabController(
     private val tvOnnxState: TextView = root.findViewById(R.id.rvc_tv_onnx_state)
     private val btnInstallOnnx: MaterialButton = root.findViewById(R.id.rvc_btn_install_onnx)
 
+    private val synthOnnxRow: View = root.findViewById(R.id.rvc_synth_onnx_row)
+    private val tvSynthOnnxState: TextView = root.findViewById(R.id.rvc_tv_synth_onnx_state)
+    private val synthOnnxProgress: LinearProgressIndicator =
+        root.findViewById(R.id.rvc_synth_onnx_progress)
+    private val btnExportSynthOnnx: MaterialButton =
+        root.findViewById(R.id.rvc_btn_export_synth_onnx)
+
+    /** 按钮在「导出」和「删除」之间切换，全看当前状态。 */
+    private var synthOnnxReady = false
+
     private val audioEmptyBox: View = root.findViewById(R.id.rvc_audio_empty_box)
     private val audioSelectedBox: View = root.findViewById(R.id.rvc_audio_selected_box)
     private val btnAudioPlay: ImageButton = root.findViewById(R.id.rvc_btn_audio_play)
@@ -135,6 +145,9 @@ class CoverTabController(
         btnRefreshModels.setOnClickListener { callbacks.onRefreshModels() }
         btnDeleteModel.setOnClickListener { currentModelName?.let { callbacks.onDeleteModel(it) } }
         btnInstallOnnx.setOnClickListener { callbacks.onInstallOnnx() }
+        btnExportSynthOnnx.setOnClickListener {
+            if (synthOnnxReady) callbacks.onDeleteSynthOnnx() else callbacks.onExportSynthOnnx()
+        }
 
         audioEmptyBox.setOnClickListener { callbacks.onSelectAudio() }
         btnAudioReplace.setOnClickListener { callbacks.onSelectAudio() }
@@ -350,11 +363,13 @@ class CoverTabController(
             tvModelName.setText(R.string.rvc_cover_select_model)
             tvModelSubtitle.text = "点击切换模型或导入 .pth / .index"
             modelMetaScroll.visibility = View.GONE
+            synthOnnxRow.visibility = View.GONE
             return
         }
         tvModelName.text = meta.name
         tvModelSubtitle.text = "点击切换其他已导入模型"
         modelMetaScroll.visibility = View.VISIBLE
+        synthOnnxRow.visibility = View.VISIBLE
         pillVersion.text = meta.version
         pillRate.text = meta.sampleRate
         pillSpeakers.text = "${meta.speakers} 说话人"
@@ -366,6 +381,21 @@ class CoverTabController(
         tvOnnxState.text = label
         btnInstallOnnx.text = buttonText
         btnInstallOnnx.isEnabled = !installed
+    }
+
+    /** 刷新 Synthesizer ONNX 那一行：状态文案 + 按钮语义 + 导出进度条。 */
+    fun renderSynthOnnx(ui: SynthOnnxUi) {
+        synthOnnxReady = ui.state == "ready"
+        tvSynthOnnxState.text = if (ui.error.isNullOrEmpty()) ui.label else "${ui.label}\n${ui.error}"
+        btnExportSynthOnnx.text = ui.buttonText
+        btnExportSynthOnnx.isEnabled = ui.buttonEnabled
+        if (ui.state == "exporting") {
+            synthOnnxProgress.visibility = View.VISIBLE
+            synthOnnxProgress.isIndeterminate = false
+            synthOnnxProgress.setProgressCompat(ui.progress.coerceIn(0, 100), true)
+        } else {
+            synthOnnxProgress.visibility = View.GONE
+        }
     }
 
     fun renderSelectedAudio(name: String?, sizeText: String?, playing: Boolean = false) {
