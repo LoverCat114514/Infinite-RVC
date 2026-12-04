@@ -220,7 +220,7 @@ class OnnxSynthesizerWrapper:
 
         audio = self.session.run(["audio"], ort_inputs)[0]  # [1, 1, samples]
         logger.info(
-            "Synth infer: phone=%s lengths=%s audio=%s (%.2fs @%d)",
+            "Synth infer: phone=%s lengths=%s audio=%s (%.2fs, 输入类型 %s)",
             list(ort_inputs["phone"].shape),
             ort_inputs["phone_lengths"].tolist(),
             audio.shape,
